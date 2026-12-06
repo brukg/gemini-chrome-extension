@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ExternalLink, Eye, EyeOff, Loader2, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { DEFAULT_BASE_URL } from '../../shared/models';
 import type {
@@ -33,6 +33,14 @@ export function SettingsPanel({
   const [showKey, setShowKey] = useState(false);
   const [customModelId, setCustomModelId] = useState('');
   const [blockedDomainDraft, setBlockedDomainDraft] = useState('');
+
+  useEffect(() => {
+    setApiKeyDraft(settings.apiKey);
+  }, [settings.apiKey]);
+
+  useEffect(() => {
+    setBaseUrlDraft(settings.baseUrl || DEFAULT_BASE_URL);
+  }, [settings.baseUrl]);
 
   const handleSaveApiConfig = () => {
     onUpdateSettings({

@@ -174,4 +174,125 @@ describe('agent-loop', () => {
     expect(streamGenerate).toHaveBeenCalledTimes(3);
     expect(conv.uiMessages[1].text).toContain('maximum autonomous step limit (3)');
   });
+
+  it('marks denied tools with denied status and passes denial back to Gemini', async () => {
+    const sentPayloads: GeminiContent[][] = [];
+
+    const streamGenerate = vi.fn(async (params, callbacks) => {
+      sentPayloads.push(structuredClone(params.contents));
+      if (sentPayloads.length === 1) {
+        return {
+          rawModelParts: [{ functionCall: { id: 'fc_del', name: 'click_element', args: { ref: 'e1' } } }],
+          functionCalls: [{ id: 'fc_del', name: 'click_element', args: { ref: 'e1' } }],
+          text: '',
+          thought: '',
+        };
+      }
+      callbacks.onTextDelta?.('Understood, I cancelled that action.');
+      return {
+        rawModelParts: [{ text: 'Understood, I cancelled that action.' }],
+        functionCalls: [],
+        text: 'Understood, I cancelled that action.',
+        thought: '',
+      };
+    });
+
+    const executeTool = vi.fn(async () => ({
+      ok: false,
+      denied: true,
+      risk: 'high' as const,
+      error: 'User denied click_element.',
+    }));
+
+    const conv = await runAgentTurn(
+      {
+        streamGenerate,
+        executeTool,
+        setOverlay: async () => {},
+        saveConversation: async () => {},
+      },
+      {
+        conversation: makeConv(),
+        userText: 'Delete the item',
+        attachments: [],
+        mode: 'agent',
+        model: 'gemini-3.8-flash',
+        settings: DEFAULT_SETTINGS,
+        activeTab: null,
+        attachedTabs: [],
+        signal: new AbortController().signal,
+      }
+    );
+
+    expect(conv.uiMessages[1].toolSteps?.[0].status).toBe('denied');
+    expect(conv.uiMessages[1].text).toBe('Understood, I cancelled that action.');
+    const funcResp = sentPayloads[1][2].parts[0].functionResponse;
+    expect(funcResp?.response).toEqual({
+      ok: false,
+      error: 'User denied click_element.',
+      denied: true,
+    });
+  });
+
+  it('attaches screenshot inlineData to apiContents and previewDataUrl to ToolStep', async () => {
+    let callNum = 0;
+    const streamGenerate = vi.fn(async (_params, callbacks) => {
+      callNum++;
+      if (callNum === 1) {
+        return {
+          rawModelParts: [{ functionCall: { id: 'fc_shot', name: 'take_screenshot', args: { annotate: true } } }],
+          functionCalls: [{ id: 'fc_shot', name: 'take_screenshot', args: { annotate: true } }],
+          text: '',
+          thought: '',
+        };
+      }
+      callbacks.onTextDelta?.('I see the page.');
+      return {
+        rawModelParts: [{ text: 'I see the page.' }],
+        functionCalls: [],
+        text: 'I see the page.',
+        thought: '',
+      };
+    });
+
+    const executeTool = vi.fn(async () => ({
+      ok: true,
+      risk: 'read' as const,
+      data: { captured: true },
+      screenshot: {
+        mimeType: 'image/jpeg',
+        data: 'BASE64_JPEG_MOCK',
+        previewDataUrl: 'data:image/jpeg;base64,BASE64_JPEG_MOCK',
+      },
+    }));
+
+    const conv = await runAgentTurn(
+      {
+        streamGenerate,
+        executeTool,
+        setOverlay: async () => {},
+        saveConversation: async () => {},
+      },
+      {
+        conversation: makeConv(),
+        userText: 'Look at the screen',
+        attachments: [],
+        mode: 'agent',
+        model: 'gemini-3.8-flash',
+        settings: DEFAULT_SETTINGS,
+        activeTab: null,
+        attachedTabs: [],
+        signal: new AbortController().signal,
+      }
+    );
+
+    expect(conv.uiMessages[1].toolSteps?.[0].screenshotDataUrl).toBe(
+      'data:image/jpeg;base64,BASE64_JPEG_MOCK'
+    );
+    const toolTurn = conv.apiContents[2];
+    expect(toolTurn.parts[1].inlineData).toEqual({
+      mimeType: 'image/jpeg',
+      data: 'BASE64_JPEG_MOCK',
+    });
+  });
 });

@@ -1,0 +1,40 @@
+{
+  "name": "gemini-in-chrome",
+  "version": "1.0.0",
+  "description": "Use Google Gemini in any browser tab via a Chrome Side Panel with autonomous page reading, clicking, typing, multi-tab workflows, shortcuts, and safety approvals.",
+  "license": "MIT",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "dev": "node scripts/build.mjs --watch",
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:e2e": "xvfb-run -a node tests/e2e/run-e2e.mjs",
+    "package": "node scripts/package-zip.mjs",
+    "icons": "node scripts/generate-icons.mjs"
+  },
+  "dependencies": {
+    "dompurify": "^3.2.6",
+    "lucide-react": "^0.511.0",
+    "marked": "^15.0.12",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.7",
+    "@testing-library/react": "^16.3.0",
+    "@types/chrome": "^0.0.323",
+    "@types/dompurify": "^3.2.0",
+    "@types/react": "^19.1.4",
+    "@types/react-dom": "^19.1.5",
+    "@vitejs/plugin-react": "^4.5.0",
+    "esbuild": "^0.25.4",
+    "jsdom": "^26.1.0",
+    "playwright-core": "^1.52.0",
+    "tailwindcss": "^4.1.7",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5",
+    "vitest": "^3.1.4"
+  }
+}

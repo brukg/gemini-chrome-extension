@@ -1,0 +1,732 @@
+import { streamGenerateContent, validateConnection } from '../gemini/client';
+import {
+  COMMAND_IDS,
+  CONTEXT_MENU_IDS,
+  createId,
+  QUEUED_ACTION_KEY,
+  SCHEDULE_ALARM_PREFIX,
+  SIDEPANEL_PORT_NAME,
+} from '../shared/messaging';
+import { mergeModels, CURATED_MODELS } from '../shared/models';
+import {
+  deleteConversation,
+  deleteSchedule,
+  deleteShortcut,
+  getConversation,
+  getSettings,
+  listConversations,
+  listScheduleLogs,
+  listSchedules,
+  listShortcuts,
+  saveConversation,
+  saveSchedule,
+  saveSettings,
+  saveShortcut,
+  updateSitePermission,
+} from '../shared/storage';
+import type {
+  ActiveRunInfo,
+  ApprovalDecision,
+  Attachment,
+  BackgroundToPanelEvent,
+  Conversation,
+  ExtensionSettings,
+  ExtensionStateSnapshot,
+  HumanHandoffRequest,
+  PanelToBackgroundMessage,
+  PendingApproval,
+  QueuedPanelAction,
+  RecordedStep,
+  TabInfo,
+} from '../shared/types';
+import { runAgentTurn } from './agent-loop';
+import { detachAllDebuggers, installCdpListeners } from './cdp';
+import { executeScheduledTask, syncSchedulesToAlarms } from './scheduler';
+import {
+  captureTabScreenshot,
+  getTargetTab,
+  groupTabsInGeminiGroup,
+  listWindowTabs,
+  sendToContent,
+} from './tab-manager';
+import { executeBrowserTool } from './tool-executor';
+
+const connectedPorts = new Set<chrome.runtime.Port>();
+
+let currentSettingsCache: ExtensionSettings | null = null;
+let activeRunController: AbortController | null = null;
+let activeRunInfo: ActiveRunInfo | null = null;
+let activeOverlayTabId: number | undefined;
+
+let pendingApprovalState: {
+  approval: PendingApproval;
+  resolve: (decision: ApprovalDecision) => void;
+} | null = null;
+
+let pendingHandoffState: {
+  handoff: HumanHandoffRequest;
+  resolve: (res: { resumed: boolean; note?: string }) => void;
+} | null = null;
+
+let recordingState: {
+  active: boolean;
+  tabId: number | null;
+  steps: RecordedStep[];
+} = {
+  active: false,
+  tabId: null,
+  steps: [],
+};
+
+function broadcast(event: BackgroundToPanelEvent): void {
+  for (const port of connectedPorts) {
+    try {
+      port.postMessage(event);
+    } catch {
+      connectedPorts.delete(port);
+    }
+  }
+}
+
+async function getQueuedAction(): Promise<QueuedPanelAction | null> {
+  const res = await chrome.storage.local.get(QUEUED_ACTION_KEY);
+  return (res[QUEUED_ACTION_KEY] as QueuedPanelAction | undefined) ?? null;
+}
+
+async function setQueuedAction(action: QueuedPanelAction | null): Promise<void> {
+  if (action) {
+    await chrome.storage.local.set({ [QUEUED_ACTION_KEY]: action });
+    broadcast({ type: 'QUEUED_ACTION', action });
+  } else {
+    await chrome.storage.local.remove(QUEUED_ACTION_KEY);
+  }
+}
+
+async function buildStateSnapshot(): Promise<ExtensionStateSnapshot> {
+  const [settings, conversations, shortcuts, schedules, scheduleLogs, activeTab, openTabs, queuedAction] =
+    await Promise.all([
+      getSettings(),
+      listConversations(),
+      listShortcuts(),
+      listSchedules(),
+      listScheduleLogs(),
+      getTargetTab(),
+      listWindowTabs(),
+      getQueuedAction(),
+    ]);
+
+  currentSettingsCache = settings;
+
+  return {
+    settings,
+    conversations,
+    shortcuts,
+    schedules,
+    scheduleLogs,
+    activeTab,
+    openTabs,
+    activeRun: activeRunInfo,
+    pendingApproval: pendingApprovalState?.approval ?? null,
+    pendingHandoff: pendingHandoffState?.handoff ?? null,
+    recording: recordingState,
+    queuedAction,
+  };
+}
+
+async function broadcastTabsChanged(): Promise<void> {
+  const [activeTab, openTabs] = await Promise.all([getTargetTab(), listWindowTabs()]);
+  broadcast({ type: 'ACTIVE_TAB_CHANGED', activeTab, openTabs });
+}
+
+function abortCurrentRun(): void {
+  if (activeRunController) {
+    activeRunController.abort();
+  }
+  if (pendingApprovalState) {
+    pendingApprovalState.resolve('deny');
+    pendingApprovalState = null;
+  }
+  if (pendingHandoffState) {
+    pendingHandoffState.resolve({ resumed: false });
+    pendingHandoffState = null;
+  }
+}
+
+async function buildPageContextString(
+  activeTab: TabInfo | null,
+  attachedTabIds: number[],
+  autoAttachPageContext: boolean
+): Promise<{ promptContext: string; attachedTabs: TabInfo[] }> {
+  const sections: string[] = [];
+  const attachedTabs: TabInfo[] = [];
+
+  if (autoAttachPageContext && activeTab && !activeTab.restricted) {
+    try {
+      const page = await sendToContent<{ text: string; url: string; title: string }>(activeTab.id, {
+        type: 'GET_PAGE_TEXT',
+        limit: 8000,
+      });
+      sections.push(
+        `[Active Tab Context — "${page.title}" (${page.url})]\n${page.text.slice(0, 8000)}`
+      );
+    } catch {
+      // Ignore if page blocks script injection
+    }
+  }
+
+  const allTabs = await listWindowTabs();
+  for (const tid of attachedTabIds) {
+    if (activeTab && tid === activeTab.id) continue;
+    const tab = allTabs.find((t) => t.id === tid);
+    if (!tab) continue;
+    attachedTabs.push(tab);
+    if (!tab.restricted) {
+      try {
+        const page = await sendToContent<{ text: string; url: string; title: string }>(tab.id, {
+          type: 'GET_PAGE_TEXT',
+          limit: 5000,
+        });
+        sections.push(
+          `[Attached Tab #${tab.id} — "${page.title}" (${page.url})]\n${page.text.slice(0, 5000)}`
+        );
+      } catch {
+        sections.push(`[Attached Tab #${tab.id} — "${tab.title}" (${tab.url})]`);
+      }
+    }
+  }
+
+  return {
+    promptContext: sections.join('\n\n'),
+    attachedTabs,
+  };
+}
+
+async function handleSendMessage(msg: Extract<PanelToBackgroundMessage, { type: 'SEND_MESSAGE' }>): Promise<void> {
+  if (activeRunController) {
+    abortCurrentRun();
+  }
+
+  const settings = await getSettings();
+  const effectiveSettings: ExtensionSettings = {
+    ...settings,
+    permissionMode: msg.permissionMode,
+    model: msg.model,
+  };
+  currentSettingsCache = effectiveSettings;
+
+  let conversation: Conversation | null = msg.conversationId
+    ? await getConversation(msg.conversationId)
+    : null;
+
+  if (!conversation) {
+    conversation = {
+      id: msg.conversationId || createId('conv'),
+      title: msg.text.trim().slice(0, 60) || 'New Chat',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      mode: msg.mode,
+      model: msg.model,
+      uiMessages: [],
+      apiContents: [],
+    };
+  }
+
+  const runId = createId('run');
+  const controller = new AbortController();
+  activeRunController = controller;
+  activeRunInfo = {
+    runId,
+    conversationId: conversation.id,
+    status: 'running',
+    statusText: 'Thinking...',
+  };
+
+  const activeTab = await getTargetTab();
+  let currentTabId = activeTab?.id;
+  activeOverlayTabId = currentTabId;
+
+  const { promptContext, attachedTabs } = await buildPageContextString(
+    activeTab,
+    msg.attachedTabIds,
+    msg.autoAttachPageContext
+  );
+
+  broadcast({
+    type: 'RUN_STARTED',
+    runId,
+    conversationId: conversation.id,
+    statusText: 'Thinking...',
+  });
+
+  try {
+    const finalConv = await runAgentTurn(
+      {
+        streamGenerate: streamGenerateContent,
+        executeTool: (name, args) =>
+          executeBrowserTool(name, args, {
+            runId,
+            getSettings: () => currentSettingsCache ?? effectiveSettings,
+            onAllowSite: async (host) => {
+              const updated = await updateSitePermission(host, 'auto-safe');
+              currentSettingsCache = { ...updated, permissionMode: msg.permissionMode, model: msg.model };
+              broadcast({ type: 'SETTINGS_UPDATED', settings: updated });
+            },
+            requestApproval: (approval) =>
+              new Promise<ApprovalDecision>((resolve) => {
+                if (activeRunInfo) {
+                  activeRunInfo.status = 'awaiting_approval';
+                  activeRunInfo.statusText = `Awaiting approval: ${approval.toolName}`;
+                }
+                pendingApprovalState = { approval, resolve };
+                broadcast({ type: 'APPROVAL_REQUEST', approval });
+              }),
+            requestHumanHandoff: (handoff) =>
+              new Promise<{ resumed: boolean; note?: string }>((resolve) => {
+                if (activeRunInfo) {
+                  activeRunInfo.status = 'awaiting_handoff';
+                  activeRunInfo.statusText = 'Waiting for user';
+                }
+                pendingHandoffState = { handoff, resolve };
+                broadcast({ type: 'HUMAN_HANDOFF', handoff });
+              }),
+            getActiveTabId: () => currentTabId,
+            setActiveTabId: (newTabId) => {
+              if (currentTabId && currentTabId !== newTabId) {
+                sendToContent(currentTabId, { type: 'SET_AGENT_OVERLAY', active: false }).catch(() => {});
+              }
+              currentTabId = newTabId;
+              activeOverlayTabId = newTabId;
+            },
+          }),
+        setOverlay: async (active, statusText) => {
+          const targetId = activeOverlayTabId ?? currentTabId;
+          if (typeof targetId === 'number') {
+            await sendToContent(targetId, {
+              type: 'SET_AGENT_OVERLAY',
+              active,
+              statusText,
+            }).catch(() => {});
+          }
+        },
+        saveConversation: async (conv) => {
+          const list = await saveConversation(conv);
+          broadcast({ type: 'CONVERSATIONS_UPDATED', conversations: list });
+        },
+        onTextDelta: (delta) => {
+          broadcast({ type: 'TEXT_DELTA', runId, conversationId: conversation!.id, delta });
+        },
+        onThoughtDelta: (delta) => {
+          broadcast({ type: 'THOUGHT_DELTA', runId, conversationId: conversation!.id, delta });
+        },
+        onToolStart: (step) => {
+          broadcast({ type: 'TOOL_START', runId, conversationId: conversation!.id, step });
+        },
+        onToolEnd: (step) => {
+          broadcast({ type: 'TOOL_END', runId, conversationId: conversation!.id, step });
+        },
+        onConversationUpdate: (conv) => {
+          broadcast({ type: 'CONVERSATION_UPDATED', conversation: conv });
+        },
+      },
+      {
+        conversation,
+        userText: msg.text,
+        attachments: msg.attachments,
+        pageContextPrompt: promptContext || undefined,
+        mode: msg.mode,
+        model: msg.model,
+        settings: effectiveSettings,
+        activeTab,
+        attachedTabs,
+        signal: controller.signal,
+      }
+    );
+
+    broadcast({ type: 'RUN_COMPLETE', runId, conversation: finalConv });
+  } catch (err) {
+    const errorMessage = err instanceof Error ? err.message : String(err);
+    broadcast({ type: 'RUN_ERROR', runId, conversationId: conversation.id, error: errorMessage });
+  } finally {
+    activeRunController = null;
+    activeRunInfo = null;
+    pendingApprovalState = null;
+    pendingHandoffState = null;
+    if (typeof activeOverlayTabId === 'number') {
+      await sendToContent(activeOverlayTabId, { type: 'SET_AGENT_OVERLAY', active: false }).catch(() => {});
+    }
+    activeOverlayTabId = undefined;
+    await detachAllDebuggers().catch(() => {});
+  }
+}
+
+async function handlePanelMessage(
+  port: chrome.runtime.Port,
+  msg: PanelToBackgroundMessage
+): Promise<void> {
+  switch (msg.type) {
+    case 'PING':
+      port.postMessage({ type: 'PONG' } satisfies BackgroundToPanelEvent);
+      break;
+
+    case 'GET_STATE': {
+      const state = await buildStateSnapshot();
+      port.postMessage({ type: 'STATE_SNAPSHOT', state } satisfies BackgroundToPanelEvent);
+      break;
+    }
+
+    case 'SEND_MESSAGE':
+      void handleSendMessage(msg);
+      break;
+
+    case 'ABORT_RUN':
+      abortCurrentRun();
+      break;
+
+    case 'APPROVAL_DECISION':
+      if (pendingApprovalState && pendingApprovalState.approval.approvalId === msg.approvalId) {
+        const resolver = pendingApprovalState.resolve;
+        pendingApprovalState = null;
+        if (activeRunInfo) {
+          activeRunInfo.status = 'running';
+          activeRunInfo.statusText = 'Continuing...';
+        }
+        resolver(msg.decision);
+      }
+      break;
+
+    case 'HANDOFF_RESUME':
+      if (pendingHandoffState && pendingHandoffState.handoff.handoffId === msg.handoffId) {
+        const resolver = pendingHandoffState.resolve;
+        pendingHandoffState = null;
+        if (activeRunInfo) {
+          activeRunInfo.status = 'running';
+          activeRunInfo.statusText = 'Resuming...';
+        }
+        resolver({ resumed: msg.resume, note: msg.note });
+      }
+      break;
+
+    case 'CAPTURE_SCREENSHOT': {
+      const tab = await getTargetTab(msg.tabId);
+      if (!tab) return;
+      const settings = await getSettings();
+      const shot = await captureTabScreenshot(tab.id, { enableCdp: settings.enableCdp });
+      const att: Attachment = {
+        id: createId('att'),
+        kind: 'image',
+        name: `${tab.title.slice(0, 32) || 'Screenshot'}.jpg`,
+        mimeType: shot.mimeType,
+        data: shot.data,
+        previewDataUrl: shot.previewDataUrl,
+      };
+      port.postMessage({ type: 'SCREENSHOT_CAPTURED', attachment: att } satisfies BackgroundToPanelEvent);
+      break;
+    }
+
+    case 'START_REGION_SNIP': {
+      const tab = await getTargetTab(msg.tabId);
+      if (!tab || tab.restricted) return;
+      const res = await sendToContent<{
+        region: { x: number; y: number; width: number; height: number; devicePixelRatio: number } | null;
+      }>(tab.id, { type: 'START_REGION_SELECT' });
+      if (!res.region) return;
+      const settings = await getSettings();
+      const shot = await captureTabScreenshot(tab.id, {
+        crop: res.region,
+        enableCdp: settings.enableCdp,
+      });
+      const att: Attachment = {
+        id: createId('att'),
+        kind: 'image',
+        name: `Region snip (${Math.round(res.region.width)}x${Math.round(res.region.height)}).jpg`,
+        mimeType: shot.mimeType,
+        data: shot.data,
+        previewDataUrl: shot.previewDataUrl,
+      };
+      port.postMessage({ type: 'SCREENSHOT_CAPTURED', attachment: att } satisfies BackgroundToPanelEvent);
+      break;
+    }
+
+    case 'GROUP_TABS': {
+      await groupTabsInGeminiGroup(msg.tabIds, msg.title || 'Gemini');
+      await broadcastTabsChanged();
+      break;
+    }
+
+    case 'START_RECORDING': {
+      const tab = await getTargetTab(msg.tabId);
+      if (!tab || tab.restricted) return;
+      recordingState = { active: true, tabId: tab.id, steps: [] };
+      await sendToContent(tab.id, { type: 'START_RECORDING' });
+      broadcast({ type: 'RECORDING_UPDATED', ...recordingState });
+      break;
+    }
+
+    case 'STOP_RECORDING': {
+      let steps = recordingState.steps;
+      if (recordingState.tabId) {
+        try {
+          const res = await sendToContent<{ steps: RecordedStep[] }>(recordingState.tabId, {
+            type: 'STOP_RECORDING',
+          });
+          steps = res.steps || steps;
+        } catch {
+          // ignore if tab navigated/closed
+        }
+      }
+      recordingState = { active: false, tabId: null, steps };
+      broadcast({ type: 'RECORDING_UPDATED', ...recordingState });
+      break;
+    }
+
+    case 'TEST_CONNECTION': {
+      const res = await validateConnection(msg.apiKey, msg.baseUrl);
+      if (res.ok) {
+        const merged = mergeModels(CURATED_MODELS, res.models);
+        const updated = await saveSettings({
+          apiKey: msg.apiKey.trim(),
+          baseUrl: msg.baseUrl.trim() || 'https://generativelanguage.googleapis.com',
+          fetchedModels: res.models,
+        });
+        currentSettingsCache = updated;
+        broadcast({ type: 'SETTINGS_UPDATED', settings: updated });
+        port.postMessage({
+          type: 'CONNECTION_RESULT',
+          requestType: 'TEST_CONNECTION',
+          ok: true,
+          models: merged,
+        } satisfies BackgroundToPanelEvent);
+      } else {
+        port.postMessage({
+          type: 'CONNECTION_RESULT',
+          requestType: 'TEST_CONNECTION',
+          ok: false,
+          error: res.error,
+        } satisfies BackgroundToPanelEvent);
+      }
+      break;
+    }
+
+    case 'SYNC_MODELS': {
+      const settings = await getSettings();
+      const apiKey = msg.apiKey?.trim() || settings.apiKey;
+      const baseUrl = msg.baseUrl?.trim() || settings.baseUrl;
+      const res = await validateConnection(apiKey, baseUrl);
+      if (res.ok) {
+        const updated = await saveSettings({ fetchedModels: res.models });
+        currentSettingsCache = updated;
+        broadcast({ type: 'SETTINGS_UPDATED', settings: updated });
+        port.postMessage({
+          type: 'CONNECTION_RESULT',
+          requestType: 'SYNC_MODELS',
+          ok: true,
+          models: mergeModels(CURATED_MODELS, res.models, updated.customModels),
+        } satisfies BackgroundToPanelEvent);
+      } else {
+        port.postMessage({
+          type: 'CONNECTION_RESULT',
+          requestType: 'SYNC_MODELS',
+          ok: false,
+          error: res.error,
+        } satisfies BackgroundToPanelEvent);
+      }
+      break;
+    }
+
+    case 'UPDATE_SETTINGS': {
+      const updated = await saveSettings(msg.settings);
+      currentSettingsCache = updated;
+      broadcast({ type: 'SETTINGS_UPDATED', settings: updated });
+      break;
+    }
+
+    case 'DELETE_CONVERSATION': {
+      const conversations = await deleteConversation(msg.conversationId);
+      broadcast({ type: 'CONVERSATIONS_UPDATED', conversations });
+      break;
+    }
+
+    case 'SAVE_SHORTCUT': {
+      const shortcuts = await saveShortcut(msg.shortcut);
+      broadcast({ type: 'SHORTCUTS_UPDATED', shortcuts });
+      break;
+    }
+
+    case 'DELETE_SHORTCUT': {
+      const shortcuts = await deleteShortcut(msg.shortcutId);
+      broadcast({ type: 'SHORTCUTS_UPDATED', shortcuts });
+      break;
+    }
+
+    case 'SAVE_SCHEDULE': {
+      const schedules = await saveSchedule(msg.schedule);
+      await syncSchedulesToAlarms();
+      const scheduleLogs = await listScheduleLogs();
+      broadcast({ type: 'SCHEDULES_UPDATED', schedules, scheduleLogs });
+      break;
+    }
+
+    case 'DELETE_SCHEDULE': {
+      const schedules = await deleteSchedule(msg.scheduleId);
+      await syncSchedulesToAlarms();
+      const scheduleLogs = await listScheduleLogs();
+      broadcast({ type: 'SCHEDULES_UPDATED', schedules, scheduleLogs });
+      break;
+    }
+
+    case 'RUN_SCHEDULE_NOW': {
+      await executeScheduledTask(msg.scheduleId, (schedules, scheduleLogs) => {
+        broadcast({ type: 'SCHEDULES_UPDATED', schedules, scheduleLogs });
+      });
+      break;
+    }
+
+    case 'CONSUME_QUEUED_ACTION': {
+      const existing = await getQueuedAction();
+      if (existing && existing.id === msg.actionId) {
+        await setQueuedAction(null);
+      }
+      break;
+    }
+  }
+}
+
+function setupLifecycleListeners(): void {
+  installCdpListeners();
+
+  chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true }).catch(() => {});
+
+  chrome.runtime.onInstalled.addListener(() => {
+    chrome.contextMenus?.removeAll?.(() => {
+      chrome.contextMenus.create({
+        id: CONTEXT_MENU_IDS.ASK_PAGE,
+        title: 'Ask Gemini about this page',
+        contexts: ['page'],
+      });
+      chrome.contextMenus.create({
+        id: CONTEXT_MENU_IDS.SUMMARIZE_PAGE,
+        title: 'Summarize this page with Gemini',
+        contexts: ['page'],
+      });
+      chrome.contextMenus.create({
+        id: CONTEXT_MENU_IDS.ASK_SELECTION,
+        title: 'Ask Gemini about "%s"',
+        contexts: ['selection'],
+      });
+      chrome.contextMenus.create({
+        id: CONTEXT_MENU_IDS.EXPLAIN_SELECTION,
+        title: 'Explain selection with Gemini',
+        contexts: ['selection'],
+      });
+    });
+
+    void syncSchedulesToAlarms();
+  });
+
+  chrome.contextMenus?.onClicked?.addListener(async (info, tab) => {
+    if (tab?.windowId && chrome.sidePanel?.open) {
+      await chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => {});
+    }
+
+    const selection = info.selectionText?.trim() || '';
+    let prompt = '';
+    let autoSend = false;
+
+    if (info.menuItemId === CONTEXT_MENU_IDS.SUMMARIZE_PAGE) {
+      prompt = 'Summarize the main points and key takeaways of this page.';
+      autoSend = true;
+    } else if (info.menuItemId === CONTEXT_MENU_IDS.ASK_PAGE) {
+      prompt = 'Analyze this page and tell me what I can do here.';
+      autoSend = false;
+    } else if (info.menuItemId === CONTEXT_MENU_IDS.EXPLAIN_SELECTION) {
+      prompt = `Explain this selected text clearly:\n\n> ${selection}`;
+      autoSend = true;
+    } else if (info.menuItemId === CONTEXT_MENU_IDS.ASK_SELECTION) {
+      prompt = `Regarding this selection:\n\n> ${selection}\n\n`;
+      autoSend = false;
+    }
+
+    await setQueuedAction({
+      id: createId('queue'),
+      prompt,
+      autoSend,
+      mode: 'ask',
+      createdAt: Date.now(),
+    });
+  });
+
+  chrome.commands?.onCommand?.addListener(async (command) => {
+    if (command === COMMAND_IDS.CAPTURE_AND_ASK) {
+      const tab = await getTargetTab();
+      if (tab?.windowId && chrome.sidePanel?.open) {
+        await chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => {});
+      }
+      await setQueuedAction({
+        id: createId('queue'),
+        attachScreenshot: true,
+        prompt: 'Look at this screenshot of my current tab and help me with it.',
+        autoSend: false,
+        createdAt: Date.now(),
+      });
+    }
+  });
+
+  chrome.alarms?.onAlarm?.addListener((alarm) => {
+    if (alarm.name.startsWith(SCHEDULE_ALARM_PREFIX)) {
+      const scheduleId = alarm.name.slice(SCHEDULE_ALARM_PREFIX.length);
+      void executeScheduledTask(scheduleId, (schedules, scheduleLogs) => {
+        broadcast({ type: 'SCHEDULES_UPDATED', schedules, scheduleLogs });
+      });
+    }
+  });
+
+  chrome.tabs.onActivated.addListener(() => {
+    void broadcastTabsChanged();
+  });
+  chrome.tabs.onUpdated.addListener((_tabId, changeInfo) => {
+    if (changeInfo.status === 'complete' || changeInfo.title || changeInfo.url) {
+      void broadcastTabsChanged();
+    }
+  });
+  chrome.tabs.onRemoved.addListener(() => {
+    void broadcastTabsChanged();
+  });
+
+  chrome.runtime.onMessage.addListener((message, _sender, _sendResponse) => {
+    if (!message || typeof message !== 'object') return false;
+    if (message.type === 'ABORT_RUN_FROM_PAGE') {
+      abortCurrentRun();
+    } else if (message.type === 'RECORDING_STEPS_UPDATED') {
+      recordingState = {
+        ...recordingState,
+        steps: Array.isArray(message.steps) ? (message.steps as RecordedStep[]) : recordingState.steps,
+      };
+      broadcast({ type: 'RECORDING_UPDATED', ...recordingState });
+    } else if (message.type === 'RECORDING_STOPPED_FROM_PAGE') {
+      recordingState = {
+        active: false,
+        tabId: null,
+        steps: Array.isArray(message.steps) ? (message.steps as RecordedStep[]) : recordingState.steps,
+      };
+      broadcast({ type: 'RECORDING_UPDATED', ...recordingState });
+    }
+    return false;
+  });
+
+  chrome.runtime.onConnect.addListener((port) => {
+    if (port.name !== SIDEPANEL_PORT_NAME) return;
+    connectedPorts.add(port);
+
+    port.onDisconnect.addListener(() => {
+      connectedPorts.delete(port);
+    });
+
+    port.onMessage.addListener((msg: PanelToBackgroundMessage) => {
+      void handlePanelMessage(port, msg).catch((err) => {
+        console.error('Background port error:', err);
+      });
+    });
+  });
+}
+
+setupLifecycleListeners();

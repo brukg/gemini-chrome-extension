@@ -77,6 +77,19 @@ export function installCdpListeners(): void {
 }
 
 export async function attachDebugger(tabId: number): Promise<void> {
+  if (typeof chrome !== 'undefined' && chrome.permissions?.contains) {
+    const hasPerm = await chrome.permissions.contains({ permissions: ['debugger'] });
+    if (!hasPerm) {
+      throw new Error(
+        "Enhanced CDP permission not granted. Enable 'Enhanced CDP Debugger' in Settings to authorize chrome.debugger."
+      );
+    }
+  }
+  if (typeof chrome === 'undefined' || !chrome.debugger) {
+    throw new Error(
+      "Enhanced CDP debugger API is unavailable. Enable 'Enhanced CDP Debugger' in Settings first."
+    );
+  }
   installCdpListeners();
   if (attachedTabs.has(tabId)) return;
 

@@ -58,6 +58,7 @@ export function SettingsPanel({
   const [customModelId, setCustomModelId] = useState('');
   const [blockedDomainDraft, setBlockedDomainDraft] = useState('');
   const [memoryDraft, setMemoryDraft] = useState('');
+  const [cdpNotice, setCdpNotice] = useState('');
 
   useEffect(() => {
     setApiKeyDraft(settings.apiKey);
@@ -451,14 +452,39 @@ export function SettingsPanel({
           <input
             type="checkbox"
             checked={settings.enableCdp}
-            onChange={(e) => onUpdateSettings({ enableCdp: e.target.checked })}
+            onChange={async (e) => {
+              const wantEnable = e.target.checked;
+              setCdpNotice('');
+              if (wantEnable) {
+                if (typeof chrome !== 'undefined' && chrome.permissions?.request) {
+                  const granted = await chrome.permissions
+                    .request({ permissions: ['debugger'] })
+                    .catch(() => false);
+                  if (!granted) {
+                    setCdpNotice('Debugger permission was not granted.');
+                    return;
+                  }
+                }
+                onUpdateSettings({ enableCdp: true });
+              } else {
+                if (typeof chrome !== 'undefined' && chrome.permissions?.remove) {
+                  await chrome.permissions.remove({ permissions: ['debugger'] }).catch(() => {});
+                }
+                onUpdateSettings({ enableCdp: false });
+              }
+            }}
             className="mt-0.5 rounded border-slate-300"
           />
           <span>
-            <span className="font-medium block">Enhanced CDP Debugger (chrome.debugger)</span>
+            <span className="font-medium block">Enhanced CDP Debugger (optional permission)</span>
             <span className="text-[11px] text-slate-400">
-              Enables full AXTree, background tab screenshots, and console/network capture. Chrome displays a debugging banner while attached.
+              Requests optional chrome.debugger permission for full AXTree, background tab screenshots, and console/network capture. Chrome displays a debugging banner while attached.
             </span>
+            {cdpNotice && (
+              <span className="block text-[11px] text-amber-600 dark:text-amber-400 mt-0.5">
+                {cdpNotice}
+              </span>
+            )}
           </span>
         </label>
       </section>

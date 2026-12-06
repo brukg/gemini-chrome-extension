@@ -577,7 +577,7 @@ async function run() {
     await optionsPage.goto(`chrome-extension://${extensionId}/options.html`, {
       waitUntil: 'domcontentloaded',
     });
-    await optionsPage.waitForSelector('h1:has-text("Gemini in Chrome")', { timeout: 10000 });
+    await optionsPage.waitForSelector('h1:has-text("Side Panel Agent for Gemini")', { timeout: 10000 });
 
     assert.deepEqual(panelErrors, [], `Unexpected sidepanel errors: ${panelErrors.join('; ')}`);
     assert.deepEqual(optionsErrors, [], `Unexpected options errors: ${optionsErrors.join('; ')}`);

@@ -27,9 +27,9 @@ export function OptionsApp() {
           <div className="flex items-center gap-3">
             <GeminiBadgeLogo className="w-10 h-10" />
             <div>
-              <h1 className="text-xl font-bold tracking-tight">Gemini in Chrome</h1>
+              <h1 className="text-xl font-bold tracking-tight">Side Panel Agent for Gemini</h1>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Extension Settings, Site Permissions, Workflows & Scheduled Tasks
+                Unofficial Assistant — Extension Settings, Site Permissions, Workflows & Scheduled Tasks
               </p>
             </div>
           </div>

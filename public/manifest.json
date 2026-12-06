@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
-  "name": "Gemini in Chrome",
-  "short_name": "Gemini",
+  "name": "Side Panel Agent for Gemini",
+  "short_name": "Gemini Panel",
   "version": "1.0.0",
-  "description": "Use Google Gemini in any browser tab via a Chrome Side Panel with autonomous page reading, clicking, typing, multi-tab workflows, shortcuts, and safety approvals.",
+  "description": "Unofficial Chrome Side Panel assistant and browser agent for Google Gemini — chat, inspect, and automate across any tab.",
   "permissions": [
     "sidePanel",
     "activeTab",
@@ -13,8 +13,10 @@
     "storage",
     "contextMenus",
     "alarms",
-    "debugger",
     "notifications"
+  ],
+  "optional_permissions": [
+    "debugger"
   ],
   "host_permissions": [
     "<all_urls>"
@@ -28,7 +30,7 @@
   },
   "options_page": "options.html",
   "action": {
-    "default_title": "Open Gemini in Chrome (Alt+G)",
+    "default_title": "Open Side Panel Agent for Gemini (Alt+G)",
     "default_icon": {
       "16": "icons/icon-16.png",
       "32": "icons/icon-32.png",
@@ -48,7 +50,7 @@
         "default": "Alt+G",
         "mac": "Alt+G"
       },
-      "description": "Open Gemini side panel"
+      "description": "Open Side Panel Agent for Gemini"
     },
     "capture-and-ask": {
       "suggested_key": {

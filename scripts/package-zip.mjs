@@ -13,7 +13,7 @@ const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
 await runBuild();
 
 fs.mkdirSync(RELEASE_DIR, { recursive: true });
-const outZip = path.join(RELEASE_DIR, `gemini-in-chrome-v${pkg.version}.zip`);
+const outZip = path.join(RELEASE_DIR, `side-panel-agent-for-gemini-v${pkg.version}.zip`);
 if (fs.existsSync(outZip)) {
   fs.unlinkSync(outZip);
 }

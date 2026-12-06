@@ -7,14 +7,21 @@ let recording = false;
 let recordedSteps: RecordedStep[] = [];
 let onStopCallback: (() => void) | null = null;
 
+function escapeCss(val: string): string {
+  if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+    return CSS.escape(val);
+  }
+  return val.replace(/([^\w-])/g, '\\$1');
+}
+
 function buildSelector(el: Element): string {
-  if (el.id) return `#${CSS.escape(el.id)}`;
+  if (el.id) return `#${escapeCss(el.id)}`;
   const testId = el.getAttribute('data-testid');
-  if (testId) return `[data-testid="${CSS.escape(testId)}"]`;
+  if (testId) return `[data-testid="${escapeCss(testId)}"]`;
   const name = el.getAttribute('name');
-  if (name) return `${el.tagName.toLowerCase()}[name="${CSS.escape(name)}"]`;
+  if (name) return `${el.tagName.toLowerCase()}[name="${escapeCss(name)}"]`;
   const aria = el.getAttribute('aria-label');
-  if (aria) return `${el.tagName.toLowerCase()}[aria-label="${CSS.escape(aria)}"]`;
+  if (aria) return `${el.tagName.toLowerCase()}[aria-label="${escapeCss(aria)}"]`;
   return el.tagName.toLowerCase();
 }
 

@@ -13,7 +13,6 @@ function makeMouseEvent(type: string, x: number, y: number, buttonNum: number): 
     return new PointerEvent(type, {
       bubbles: true,
       cancelable: true,
-      view: window,
       clientX: x,
       clientY: y,
       button: buttonNum,
@@ -22,7 +21,6 @@ function makeMouseEvent(type: string, x: number, y: number, buttonNum: number): 
   return new MouseEvent(type, {
     bubbles: true,
     cancelable: true,
-    view: window,
     clientX: x,
     clientY: y,
     button: buttonNum,

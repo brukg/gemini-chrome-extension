@@ -13,8 +13,8 @@ function escapeHtml(raw: string): string {
 function createMarkdownParser(): Marked {
   const renderer = new Renderer();
 
-  renderer.link = ({ href, title, tokens }) => {
-    const label = renderer.parser.parseInline(tokens);
+  renderer.link = function ({ href, title, tokens }) {
+    const label = this.parser.parseInline(tokens);
     const safeHref = href && /^https?:|^mailto:/i.test(href) ? escapeHtml(href) : '#';
     const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
     return `<a href="${safeHref}"${titleAttr} target="_blank" rel="noopener noreferrer">${label}</a>`;

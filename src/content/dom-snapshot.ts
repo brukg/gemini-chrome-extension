@@ -79,6 +79,13 @@ function getElementRole(el: Element): string {
   return tag;
 }
 
+function escapeCssAttrValue(value: string): string {
+  if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+    return CSS.escape(value);
+  }
+  return value.replace(/([^\w-])/g, '\\$1');
+}
+
 export function computeAccessibleLabel(el: Element, doc: Document): string {
   const ariaLabel = el.getAttribute('aria-label')?.trim();
   if (ariaLabel) return ariaLabel.slice(0, 120);
@@ -97,11 +104,11 @@ export function computeAccessibleLabel(el: Element, doc: Document): string {
   const id = el.getAttribute('id');
   if (id) {
     try {
-      const labelEl = doc.querySelector(`label[for="${CSS.escape(id)}"]`);
+      const labelEl = doc.querySelector(`label[for="${escapeCssAttrValue(id)}"]`);
       const labelText = labelEl?.textContent?.trim();
       if (labelText) return labelText.slice(0, 120);
     } catch {
-      // ignore selector escape failures in older environments
+      // ignore invalid selector edge cases
     }
   }
 

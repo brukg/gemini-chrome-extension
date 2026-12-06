@@ -1,0 +1,385 @@
+export type PermissionMode = 'ask' | 'auto-safe' | 'auto';
+export type AgentMode = 'ask' | 'agent';
+export type ThinkingLevel = 'off' | 'low' | 'medium' | 'high';
+export type ThemeMode = 'system' | 'light' | 'dark';
+export type ActionRisk = 'read' | 'write' | 'high';
+export type SitePermissionOverride = 'auto-safe' | 'blocked';
+
+export interface ModelOption {
+  id: string;
+  name: string;
+  description: string;
+  badge?: string;
+  supportsThinking?: boolean;
+  custom?: boolean;
+}
+
+export interface ExtensionSettings {
+  apiKey: string;
+  baseUrl: string;
+  model: string;
+  customModels: ModelOption[];
+  fetchedModels: ModelOption[];
+  thinkingLevel: ThinkingLevel;
+  permissionMode: PermissionMode;
+  defaultMode: AgentMode;
+  enableCdp: boolean;
+  autoAttachPageContext: boolean;
+  maxSteps: number;
+  theme: ThemeMode;
+  sitePermissions: Record<string, SitePermissionOverride>;
+  blockedDomains: string[];
+  systemInstructions: string;
+}
+
+export interface GeminiInlineData {
+  mimeType: string;
+  data: string;
+}
+
+export interface GeminiFunctionCall {
+  id?: string;
+  name: string;
+  args: Record<string, unknown>;
+}
+
+export interface GeminiFunctionResponse {
+  id?: string;
+  name: string;
+  response: Record<string, unknown>;
+}
+
+export interface GeminiPart {
+  text?: string;
+  thought?: boolean;
+  thoughtSignature?: string;
+  inlineData?: GeminiInlineData;
+  functionCall?: GeminiFunctionCall;
+  functionResponse?: GeminiFunctionResponse;
+}
+
+export interface GeminiContent {
+  role: 'user' | 'model';
+  parts: GeminiPart[];
+}
+
+export type GeminiSchemaType = 'OBJECT' | 'STRING' | 'NUMBER' | 'INTEGER' | 'BOOLEAN' | 'ARRAY';
+
+export interface GeminiSchema {
+  type: GeminiSchemaType;
+  description?: string;
+  properties?: Record<string, GeminiSchema>;
+  required?: string[];
+  items?: GeminiSchema;
+  enum?: string[];
+}
+
+export interface GeminiFunctionDeclaration {
+  name: string;
+  description: string;
+  parameters: GeminiSchema;
+}
+
+export interface GeminiUsageMetadata {
+  promptTokenCount?: number;
+  candidatesTokenCount?: number;
+  totalTokenCount?: number;
+  thoughtsTokenCount?: number;
+}
+
+export interface Attachment {
+  id: string;
+  kind: 'image' | 'tab';
+  name: string;
+  mimeType?: string;
+  data?: string;
+  previewDataUrl?: string;
+  tabId?: number;
+  url?: string;
+}
+
+export interface ToolStep {
+  id: string;
+  toolName: string;
+  label: string;
+  args: Record<string, unknown>;
+  status: 'running' | 'success' | 'error' | 'denied';
+  durationMs?: number;
+  outputSummary?: string;
+  outputData?: Record<string, unknown>;
+  error?: string;
+  screenshotDataUrl?: string;
+  risk: ActionRisk;
+}
+
+export interface UIMessage {
+  id: string;
+  role: 'user' | 'model';
+  text: string;
+  thought?: string;
+  attachments?: Attachment[];
+  toolSteps?: ToolStep[];
+  timestamp: number;
+  usage?: GeminiUsageMetadata;
+  error?: string;
+  stopped?: boolean;
+}
+
+export interface Conversation {
+  id: string;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+  mode: AgentMode;
+  model: string;
+  uiMessages: UIMessage[];
+  apiContents: GeminiContent[];
+}
+
+export interface TabInfo {
+  id: number;
+  windowId: number;
+  title: string;
+  url: string;
+  favIconUrl?: string;
+  active: boolean;
+  groupId: number;
+  restricted: boolean;
+}
+
+export interface PendingApproval {
+  approvalId: string;
+  runId: string;
+  toolName: string;
+  summary: string;
+  risk: ActionRisk;
+  reason: string;
+  targetHost?: string;
+  targetUrl?: string;
+  details?: Record<string, unknown>;
+}
+
+export interface HumanHandoffRequest {
+  handoffId: string;
+  runId: string;
+  reason: 'captcha' | 'login' | 'user_requested';
+  message: string;
+  url?: string;
+}
+
+export interface RecordedStep {
+  id: string;
+  type: 'click' | 'type' | 'select' | 'press_key' | 'navigate';
+  description: string;
+  selector?: string;
+  label?: string;
+  value?: string;
+  key?: string;
+  url?: string;
+  timestamp: number;
+}
+
+export interface WorkflowShortcut {
+  id: string;
+  command: string;
+  title: string;
+  description: string;
+  prompt: string;
+  steps?: RecordedStep[];
+  mode: AgentMode;
+  pinned?: boolean;
+  builtIn?: boolean;
+  createdAt: number;
+}
+
+export interface ScheduledTask {
+  id: string;
+  name: string;
+  prompt: string;
+  targetUrl?: string;
+  intervalMinutes: number;
+  permissionMode: PermissionMode;
+  enabled: boolean;
+  lastRunAt?: number;
+  nextRunAt?: number;
+  createdAt: number;
+}
+
+export interface ScheduleRunLog {
+  id: string;
+  scheduleId: string;
+  scheduleName: string;
+  timestamp: number;
+  ok: boolean;
+  summary: string;
+  error?: string;
+}
+
+export interface Rect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface SnapshotElement {
+  ref: string;
+  tag: string;
+  role: string;
+  label: string;
+  inputType?: string;
+  value?: string;
+  checked?: boolean;
+  disabled?: boolean;
+  expanded?: boolean;
+  selected?: boolean;
+  rect: Rect;
+}
+
+export interface HazardReport {
+  hasCaptcha: boolean;
+  captchaType?: string;
+  hasPasswordField: boolean;
+}
+
+export interface PageSnapshot {
+  url: string;
+  title: string;
+  tree: string;
+  elements: SnapshotElement[];
+  totalInteractive: number;
+  truncated: boolean;
+  hazards: HazardReport;
+  scroll: {
+    x: number;
+    y: number;
+    maxX: number;
+    maxY: number;
+    viewportWidth: number;
+    viewportHeight: number;
+  };
+}
+
+export interface ConsoleLogEntry {
+  level: 'log' | 'info' | 'warn' | 'error';
+  source: 'content' | 'cdp' | 'network';
+  text: string;
+  timestamp: number;
+  url?: string;
+}
+
+export interface ActiveRunInfo {
+  runId: string;
+  conversationId: string;
+  status: 'running' | 'awaiting_approval' | 'awaiting_handoff';
+  statusText: string;
+}
+
+export interface QueuedPanelAction {
+  id: string;
+  prompt?: string;
+  autoSend?: boolean;
+  attachScreenshot?: boolean;
+  mode?: AgentMode;
+  createdAt: number;
+}
+
+export type ApprovalDecision = 'approve' | 'allow-site' | 'deny';
+
+export interface ExtensionStateSnapshot {
+  settings: ExtensionSettings;
+  conversations: Conversation[];
+  shortcuts: WorkflowShortcut[];
+  schedules: ScheduledTask[];
+  scheduleLogs: ScheduleRunLog[];
+  activeTab: TabInfo | null;
+  openTabs: TabInfo[];
+  activeRun: ActiveRunInfo | null;
+  pendingApproval: PendingApproval | null;
+  pendingHandoff: HumanHandoffRequest | null;
+  recording: { active: boolean; tabId: number | null; steps: RecordedStep[] };
+  queuedAction: QueuedPanelAction | null;
+}
+
+export type PanelToBackgroundMessage =
+  | { type: 'PING' }
+  | { type: 'GET_STATE' }
+  | {
+      type: 'SEND_MESSAGE';
+      conversationId?: string;
+      text: string;
+      mode: AgentMode;
+      model: string;
+      permissionMode: PermissionMode;
+      attachments: Attachment[];
+      attachedTabIds: number[];
+      autoAttachPageContext: boolean;
+    }
+  | { type: 'ABORT_RUN'; runId?: string }
+  | { type: 'APPROVAL_DECISION'; approvalId: string; decision: ApprovalDecision }
+  | { type: 'HANDOFF_RESUME'; handoffId: string; resume: boolean; note?: string }
+  | { type: 'CAPTURE_SCREENSHOT'; tabId?: number }
+  | { type: 'START_REGION_SNIP'; tabId?: number }
+  | { type: 'GROUP_TABS'; tabIds: number[]; title?: string }
+  | { type: 'START_RECORDING'; tabId?: number }
+  | { type: 'STOP_RECORDING' }
+  | { type: 'TEST_CONNECTION'; apiKey: string; baseUrl: string }
+  | { type: 'SYNC_MODELS'; apiKey?: string; baseUrl?: string }
+  | { type: 'UPDATE_SETTINGS'; settings: Partial<ExtensionSettings> }
+  | { type: 'DELETE_CONVERSATION'; conversationId: string }
+  | { type: 'SAVE_SHORTCUT'; shortcut: WorkflowShortcut }
+  | { type: 'DELETE_SHORTCUT'; shortcutId: string }
+  | { type: 'SAVE_SCHEDULE'; schedule: ScheduledTask }
+  | { type: 'DELETE_SCHEDULE'; scheduleId: string }
+  | { type: 'RUN_SCHEDULE_NOW'; scheduleId: string }
+  | { type: 'CONSUME_QUEUED_ACTION'; actionId: string };
+
+export type BackgroundToPanelEvent =
+  | { type: 'PONG' }
+  | { type: 'STATE_SNAPSHOT'; state: ExtensionStateSnapshot }
+  | { type: 'SETTINGS_UPDATED'; settings: ExtensionSettings }
+  | { type: 'CONVERSATION_UPDATED'; conversation: Conversation }
+  | { type: 'ACTIVE_TAB_CHANGED'; activeTab: TabInfo | null; openTabs: TabInfo[] }
+  | { type: 'RUN_STARTED'; runId: string; conversationId: string; statusText: string }
+  | { type: 'TEXT_DELTA'; runId: string; conversationId: string; delta: string }
+  | { type: 'THOUGHT_DELTA'; runId: string; conversationId: string; delta: string }
+  | { type: 'TOOL_START'; runId: string; conversationId: string; step: ToolStep }
+  | { type: 'TOOL_END'; runId: string; conversationId: string; step: ToolStep }
+  | { type: 'APPROVAL_REQUEST'; approval: PendingApproval }
+  | { type: 'HUMAN_HANDOFF'; handoff: HumanHandoffRequest }
+  | { type: 'RUN_COMPLETE'; runId: string; conversation: Conversation }
+  | { type: 'RUN_ERROR'; runId: string; conversationId: string; error: string }
+  | { type: 'SCREENSHOT_CAPTURED'; attachment: Attachment }
+  | { type: 'RECORDING_UPDATED'; active: boolean; tabId: number | null; steps: RecordedStep[] }
+  | { type: 'QUEUED_ACTION'; action: QueuedPanelAction }
+  | { type: 'CONNECTION_RESULT'; requestType: 'TEST_CONNECTION' | 'SYNC_MODELS'; ok: boolean; models?: ModelOption[]; error?: string }
+  | { type: 'SCHEDULES_UPDATED'; schedules: ScheduledTask[]; scheduleLogs: ScheduleRunLog[] }
+  | { type: 'SHORTCUTS_UPDATED'; shortcuts: WorkflowShortcut[] }
+  | { type: 'CONVERSATIONS_UPDATED'; conversations: Conversation[] };
+
+export type ContentRequest =
+  | { type: 'PING' }
+  | { type: 'SNAPSHOT_DOM'; includeAll?: boolean; maxElements?: number }
+  | { type: 'GET_PAGE_TEXT'; selector?: string; offset?: number; limit?: number }
+  | { type: 'INSPECT_TARGET'; ref?: string; selector?: string; x?: number; y?: number }
+  | { type: 'CLICK'; ref?: string; selector?: string; x?: number; y?: number; button?: 'left' | 'right' | 'middle'; doubleClick?: boolean }
+  | { type: 'TYPE'; ref?: string; selector?: string; text: string; clearFirst?: boolean; pressEnter?: boolean }
+  | { type: 'PRESS_KEY'; key: string; ctrl?: boolean; alt?: boolean; shift?: boolean; meta?: boolean }
+  | { type: 'SELECT'; ref?: string; selector?: string; value?: string; label?: string; index?: number }
+  | { type: 'SCROLL'; direction?: 'up' | 'down' | 'left' | 'right' | 'top' | 'bottom'; amount?: number; ref?: string }
+  | { type: 'HOVER'; ref?: string; selector?: string; x?: number; y?: number }
+  | { type: 'FIND'; query: string }
+  | { type: 'GET_SELECTION' }
+  | { type: 'WAIT_FOR'; ms?: number; selector?: string; text?: string }
+  | { type: 'SET_AGENT_OVERLAY'; active: boolean; statusText?: string }
+  | { type: 'SET_ANNOTATIONS'; visible: boolean; items?: Array<{ ref: string; rect: Rect }> }
+  | { type: 'START_REGION_SELECT' }
+  | { type: 'START_RECORDING' }
+  | { type: 'STOP_RECORDING' }
+  | { type: 'GET_CONSOLE_LOGS' };
+
+export interface ContentResponse<T = Record<string, unknown>> {
+  ok: boolean;
+  data?: T;
+  error?: string;
+}

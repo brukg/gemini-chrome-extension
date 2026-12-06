@@ -1,0 +1,246 @@
+import { DEFAULT_BASE_URL, DEFAULT_MODEL_ID } from './models';
+import type {
+  Conversation,
+  ExtensionSettings,
+  ScheduleRunLog,
+  ScheduledTask,
+  WorkflowShortcut,
+} from './types';
+
+export const STORAGE_KEYS = {
+  SETTINGS: 'gemini_chrome_settings',
+  CONVERSATIONS: 'gemini_chrome_conversations',
+  SHORTCUTS: 'gemini_chrome_shortcuts',
+  SCHEDULES: 'gemini_chrome_schedules',
+  SCHEDULE_LOGS: 'gemini_chrome_schedule_logs',
+} as const;
+
+export const DEFAULT_SETTINGS: ExtensionSettings = {
+  apiKey: '',
+  baseUrl: DEFAULT_BASE_URL,
+  model: DEFAULT_MODEL_ID,
+  customModels: [],
+  fetchedModels: [],
+  thinkingLevel: 'medium',
+  permissionMode: 'ask',
+  defaultMode: 'agent',
+  enableCdp: false,
+  autoAttachPageContext: true,
+  maxSteps: 25,
+  theme: 'system',
+  sitePermissions: {},
+  blockedDomains: [],
+  systemInstructions: '',
+};
+
+export const BUILTIN_SHORTCUTS: WorkflowShortcut[] = [
+  {
+    id: 'builtin-summarize',
+    command: 'summarize',
+    title: 'Summarize this page',
+    description: 'Concise executive summary and key takeaways from the active tab',
+    prompt:
+      'Summarize the current webpage clearly with a TL;DR followed by key bullet points and important links or numbers.',
+    mode: 'ask',
+    pinned: true,
+    builtIn: true,
+    createdAt: 1,
+  },
+  {
+    id: 'builtin-extract-table',
+    command: 'extract-table',
+    title: 'Extract structured table',
+    description: 'Pull key data from the active tab into a clean Markdown table',
+    prompt:
+      'Inspect the current page and extract the primary entities, items, prices, dates, or attributes into a clean Markdown table.',
+    mode: 'ask',
+    pinned: true,
+    builtIn: true,
+    createdAt: 2,
+  },
+  {
+    id: 'builtin-compare-tabs',
+    command: 'compare-tabs',
+    title: 'Compare open tabs',
+    description: 'List open tabs, inspect relevant pages, and compare them side-by-side',
+    prompt:
+      'List the open tabs in this window, read the content of the most relevant tabs, and produce a structured comparison highlighting differences and recommendations.',
+    mode: 'agent',
+    pinned: true,
+    builtIn: true,
+    createdAt: 3,
+  },
+  {
+    id: 'builtin-debug-page',
+    command: 'debug-page',
+    title: 'Debug page & console',
+    description: 'Inspect DOM structure, console errors, and layout issues on the active tab',
+    prompt:
+      'Check the console logs and inspect the interactive DOM structure of the current page. Report any errors, broken elements, or accessibility issues.',
+    mode: 'agent',
+    pinned: false,
+    builtIn: true,
+    createdAt: 4,
+  },
+  {
+    id: 'builtin-fill-form',
+    command: 'fill-form',
+    title: 'Help fill form',
+    description: 'Inspect form fields on the page and guide or fill them safely',
+    prompt:
+      'Read the current webpage to identify all visible form fields and their requirements. Ask for or fill in values carefully without submitting until confirmed.',
+    mode: 'agent',
+    pinned: false,
+    builtIn: true,
+    createdAt: 5,
+  },
+];
+
+const MAX_CONVERSATIONS = 50;
+const MAX_SCHEDULE_LOGS = 100;
+
+async function storageGet<T>(key: string, fallback: T): Promise<T> {
+  if (typeof chrome === 'undefined' || !chrome.storage?.local) {
+    return fallback;
+  }
+  const result = await chrome.storage.local.get(key);
+  return result[key] === undefined ? fallback : (result[key] as T);
+}
+
+async function storageSet<T>(key: string, value: T): Promise<void> {
+  if (typeof chrome === 'undefined' || !chrome.storage?.local) {
+    return;
+  }
+  await chrome.storage.local.set({ [key]: value });
+}
+
+export async function getSettings(): Promise<ExtensionSettings> {
+  const saved = await storageGet<Partial<ExtensionSettings>>(STORAGE_KEYS.SETTINGS, {});
+  return {
+    ...DEFAULT_SETTINGS,
+    ...saved,
+    sitePermissions: { ...DEFAULT_SETTINGS.sitePermissions, ...(saved.sitePermissions ?? {}) },
+    blockedDomains: Array.isArray(saved.blockedDomains) ? saved.blockedDomains : [],
+    customModels: Array.isArray(saved.customModels) ? saved.customModels : [],
+    fetchedModels: Array.isArray(saved.fetchedModels) ? saved.fetchedModels : [],
+  };
+}
+
+export async function saveSettings(partial: Partial<ExtensionSettings>): Promise<ExtensionSettings> {
+  const current = await getSettings();
+  const next: ExtensionSettings = {
+    ...current,
+    ...partial,
+    sitePermissions: partial.sitePermissions ?? current.sitePermissions,
+    blockedDomains: partial.blockedDomains ?? current.blockedDomains,
+    customModels: partial.customModels ?? current.customModels,
+    fetchedModels: partial.fetchedModels ?? current.fetchedModels,
+  };
+  await storageSet(STORAGE_KEYS.SETTINGS, next);
+  return next;
+}
+
+export async function updateSitePermission(
+  host: string,
+  override: 'auto-safe' | 'blocked' | null
+): Promise<ExtensionSettings> {
+  const settings = await getSettings();
+  const nextPermissions = { ...settings.sitePermissions };
+  if (override === null) {
+    delete nextPermissions[host];
+  } else {
+    nextPermissions[host] = override;
+  }
+  return saveSettings({ sitePermissions: nextPermissions });
+}
+
+export async function listConversations(): Promise<Conversation[]> {
+  const items = await storageGet<Conversation[]>(STORAGE_KEYS.CONVERSATIONS, []);
+  return [...items].sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+export async function getConversation(id: string): Promise<Conversation | null> {
+  const items = await listConversations();
+  return items.find((c) => c.id === id) ?? null;
+}
+
+export async function saveConversation(conversation: Conversation): Promise<Conversation[]> {
+  const items = await listConversations();
+  const filtered = items.filter((c) => c.id !== conversation.id);
+  const next = [conversation, ...filtered]
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .slice(0, MAX_CONVERSATIONS);
+  await storageSet(STORAGE_KEYS.CONVERSATIONS, next);
+  return next;
+}
+
+export async function deleteConversation(id: string): Promise<Conversation[]> {
+  const items = await listConversations();
+  const next = items.filter((c) => c.id !== id);
+  await storageSet(STORAGE_KEYS.CONVERSATIONS, next);
+  return next;
+}
+
+export async function listShortcuts(): Promise<WorkflowShortcut[]> {
+  const saved = await storageGet<WorkflowShortcut[] | null>(STORAGE_KEYS.SHORTCUTS, null);
+  if (!saved) {
+    await storageSet(STORAGE_KEYS.SHORTCUTS, BUILTIN_SHORTCUTS);
+    return [...BUILTIN_SHORTCUTS];
+  }
+  return saved;
+}
+
+export async function saveShortcut(shortcut: WorkflowShortcut): Promise<WorkflowShortcut[]> {
+  const current = await listShortcuts();
+  const idx = current.findIndex((s) => s.id === shortcut.id);
+  const next = [...current];
+  if (idx >= 0) {
+    next[idx] = shortcut;
+  } else {
+    next.unshift(shortcut);
+  }
+  await storageSet(STORAGE_KEYS.SHORTCUTS, next);
+  return next;
+}
+
+export async function deleteShortcut(id: string): Promise<WorkflowShortcut[]> {
+  const current = await listShortcuts();
+  const next = current.filter((s) => s.id !== id);
+  await storageSet(STORAGE_KEYS.SHORTCUTS, next);
+  return next;
+}
+
+export async function listSchedules(): Promise<ScheduledTask[]> {
+  return storageGet<ScheduledTask[]>(STORAGE_KEYS.SCHEDULES, []);
+}
+
+export async function saveSchedule(schedule: ScheduledTask): Promise<ScheduledTask[]> {
+  const current = await listSchedules();
+  const idx = current.findIndex((s) => s.id === schedule.id);
+  const next = [...current];
+  if (idx >= 0) {
+    next[idx] = schedule;
+  } else {
+    next.unshift(schedule);
+  }
+  await storageSet(STORAGE_KEYS.SCHEDULES, next);
+  return next;
+}
+
+export async function deleteSchedule(id: string): Promise<ScheduledTask[]> {
+  const current = await listSchedules();
+  const next = current.filter((s) => s.id !== id);
+  await storageSet(STORAGE_KEYS.SCHEDULES, next);
+  return next;
+}
+
+export async function listScheduleLogs(): Promise<ScheduleRunLog[]> {
+  return storageGet<ScheduleRunLog[]>(STORAGE_KEYS.SCHEDULE_LOGS, []);
+}
+
+export async function appendScheduleLog(entry: ScheduleRunLog): Promise<ScheduleRunLog[]> {
+  const current = await listScheduleLogs();
+  const next = [entry, ...current].slice(0, MAX_SCHEDULE_LOGS);
+  await storageSet(STORAGE_KEYS.SCHEDULE_LOGS, next);
+  return next;
+}

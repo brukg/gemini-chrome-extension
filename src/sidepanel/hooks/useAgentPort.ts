@@ -1,0 +1,518 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { SIDEPANEL_PORT_NAME } from '../../shared/messaging';
+import { CURATED_MODELS, mergeModels } from '../../shared/models';
+import { DEFAULT_SETTINGS } from '../../shared/storage';
+import type {
+  ActiveRunInfo,
+  AgentMode,
+  ApprovalDecision,
+  Attachment,
+  BackgroundToPanelEvent,
+  Conversation,
+  ExtensionSettings,
+  HumanHandoffRequest,
+  ModelOption,
+  PanelToBackgroundMessage,
+  PendingApproval,
+  PermissionMode,
+  RecordedStep,
+  ScheduleRunLog,
+  ScheduledTask,
+  TabInfo,
+  WorkflowShortcut,
+} from '../../shared/types';
+
+function applyThemeToDocument(theme: ExtensionSettings['theme']): void {
+  if (typeof document === 'undefined') return;
+  const prefersDark =
+    typeof window !== 'undefined' &&
+    window.matchMedia?.('(prefers-color-scheme: dark)').matches;
+  const isDark = theme === 'dark' || (theme === 'system' && prefersDark);
+  document.documentElement.classList.toggle('dark', isDark);
+}
+
+export interface ConnectionResultState {
+  pending: boolean;
+  ok?: boolean;
+  error?: string;
+}
+
+export function useAgentPort() {
+  const portRef = useRef<chrome.runtime.Port | null>(null);
+
+  const [loading, setLoading] = useState(true);
+  const [connected, setConnected] = useState(false);
+  const [settings, setSettings] = useState<ExtensionSettings>(DEFAULT_SETTINGS);
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
+  const [shortcuts, setShortcuts] = useState<WorkflowShortcut[]>([]);
+  const [schedules, setSchedules] = useState<ScheduledTask[]>([]);
+  const [scheduleLogs, setScheduleLogs] = useState<ScheduleRunLog[]>([]);
+  const [activeTab, setActiveTab] = useState<TabInfo | null>(null);
+  const [openTabs, setOpenTabs] = useState<TabInfo[]>([]);
+
+  const [mode, setMode] = useState<AgentMode>('agent');
+  const [model, setModel] = useState<string>(DEFAULT_SETTINGS.model);
+  const [permissionMode, setPermissionMode] = useState<PermissionMode>(DEFAULT_SETTINGS.permissionMode);
+  const [autoAttachPageContext, setAutoAttachPageContext] = useState<boolean>(true);
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [attachedTabIds, setAttachedTabIds] = useState<number[]>([]);
+  const [composerText, setComposerText] = useState('');
+
+  const [activeRun, setActiveRun] = useState<ActiveRunInfo | null>(null);
+  const [pendingApproval, setPendingApproval] = useState<PendingApproval | null>(null);
+  const [pendingHandoff, setPendingHandoff] = useState<HumanHandoffRequest | null>(null);
+  const [recording, setRecording] = useState<{ active: boolean; tabId: number | null; steps: RecordedStep[] }>({
+    active: false,
+    tabId: null,
+    steps: [],
+  });
+  const [recordedDraftSteps, setRecordedDraftSteps] = useState<RecordedStep[] | null>(null);
+  const [connectionState, setConnectionState] = useState<ConnectionResultState>({ pending: false });
+
+  const initializedPrefsRef = useRef(false);
+  const prevRecordingActiveRef = useRef(false);
+
+  const post = useCallback((msg: PanelToBackgroundMessage) => {
+    try {
+      portRef.current?.postMessage(msg);
+    } catch {
+      // Port will reconnect
+    }
+  }, []);
+
+  useEffect(() => {
+    applyThemeToDocument(settings.theme);
+  }, [settings.theme]);
+
+  useEffect(() => {
+    let disposed = false;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const handleEvent = (event: BackgroundToPanelEvent) => {
+      switch (event.type) {
+        case 'STATE_SNAPSHOT': {
+          const s = event.state;
+          setSettings(s.settings);
+          setConversations(s.conversations);
+          setShortcuts(s.shortcuts);
+          setSchedules(s.schedules);
+          setScheduleLogs(s.scheduleLogs);
+          setActiveTab(s.activeTab);
+          setOpenTabs(s.openTabs);
+          setActiveRun(s.activeRun);
+          setPendingApproval(s.pendingApproval);
+          setPendingHandoff(s.pendingHandoff);
+          setRecording(s.recording);
+          prevRecordingActiveRef.current = s.recording.active;
+
+          if (!initializedPrefsRef.current) {
+            initializedPrefsRef.current = true;
+            setMode(s.settings.defaultMode);
+            setModel(s.settings.model);
+            setPermissionMode(s.settings.permissionMode);
+            setAutoAttachPageContext(s.settings.autoAttachPageContext);
+          }
+
+          if (s.queuedAction) {
+            if (s.queuedAction.mode) setMode(s.queuedAction.mode);
+            if (s.queuedAction.attachScreenshot) {
+              post({ type: 'CAPTURE_SCREENSHOT' });
+            }
+            if (s.queuedAction.prompt) {
+              if (s.queuedAction.autoSend) {
+                post({
+                  type: 'SEND_MESSAGE',
+                  text: s.queuedAction.prompt,
+                  mode: s.queuedAction.mode ?? s.settings.defaultMode,
+                  model: s.settings.model,
+                  permissionMode: s.settings.permissionMode,
+                  attachments: [],
+                  attachedTabIds: [],
+                  autoAttachPageContext: s.settings.autoAttachPageContext,
+                });
+              } else {
+                setComposerText(s.queuedAction.prompt);
+              }
+            }
+            post({ type: 'CONSUME_QUEUED_ACTION', actionId: s.queuedAction.id });
+          }
+
+          setLoading(false);
+          break;
+        }
+
+        case 'SETTINGS_UPDATED':
+          setSettings(event.settings);
+          break;
+
+        case 'ACTIVE_TAB_CHANGED':
+          setActiveTab(event.activeTab);
+          setOpenTabs(event.openTabs);
+          break;
+
+        case 'CONVERSATIONS_UPDATED':
+          setConversations(event.conversations);
+          break;
+
+        case 'CONVERSATION_UPDATED':
+          setActiveConversationId(event.conversation.id);
+          setConversations((prev) => {
+            const exists = prev.some((c) => c.id === event.conversation.id);
+            if (!exists) return [event.conversation, ...prev];
+            return prev.map((c) => (c.id === event.conversation.id ? event.conversation : c));
+          });
+          break;
+
+        case 'RUN_STARTED':
+          setActiveConversationId(event.conversationId);
+          setActiveRun({
+            runId: event.runId,
+            conversationId: event.conversationId,
+            status: 'running',
+            statusText: event.statusText,
+          });
+          break;
+
+        case 'TEXT_DELTA':
+          setConversations((prev) =>
+            prev.map((c) => {
+              if (c.id !== event.conversationId) return c;
+              const msgs = [...c.uiMessages];
+              const last = msgs[msgs.length - 1];
+              if (last?.role === 'model') {
+                msgs[msgs.length - 1] = { ...last, text: last.text + event.delta };
+              }
+              return { ...c, uiMessages: msgs };
+            })
+          );
+          break;
+
+        case 'THOUGHT_DELTA':
+          setConversations((prev) =>
+            prev.map((c) => {
+              if (c.id !== event.conversationId) return c;
+              const msgs = [...c.uiMessages];
+              const last = msgs[msgs.length - 1];
+              if (last?.role === 'model') {
+                msgs[msgs.length - 1] = {
+                  ...last,
+                  thought: (last.thought || '') + event.delta,
+                };
+              }
+              return { ...c, uiMessages: msgs };
+            })
+          );
+          break;
+
+        case 'TOOL_START':
+          setActiveRun((prev) =>
+            prev && prev.runId === event.runId ? { ...prev, statusText: event.step.label } : prev
+          );
+          setConversations((prev) =>
+            prev.map((c) => {
+              if (c.id !== event.conversationId) return c;
+              const msgs = [...c.uiMessages];
+              const last = msgs[msgs.length - 1];
+              if (last?.role === 'model') {
+                const steps = [...(last.toolSteps || []), event.step];
+                msgs[msgs.length - 1] = { ...last, toolSteps: steps };
+              }
+              return { ...c, uiMessages: msgs };
+            })
+          );
+          break;
+
+        case 'TOOL_END':
+          setConversations((prev) =>
+            prev.map((c) => {
+              if (c.id !== event.conversationId) return c;
+              const msgs = [...c.uiMessages];
+              const last = msgs[msgs.length - 1];
+              if (last?.role === 'model') {
+                const steps = (last.toolSteps || []).map((s) =>
+                  s.id === event.step.id ? event.step : s
+                );
+                msgs[msgs.length - 1] = { ...last, toolSteps: steps };
+              }
+              return { ...c, uiMessages: msgs };
+            })
+          );
+          break;
+
+        case 'APPROVAL_REQUEST':
+          setPendingApproval(event.approval);
+          setActiveRun((prev) =>
+            prev ? { ...prev, status: 'awaiting_approval', statusText: 'Awaiting your approval' } : prev
+          );
+          break;
+
+        case 'HUMAN_HANDOFF':
+          setPendingHandoff(event.handoff);
+          setActiveRun((prev) =>
+            prev ? { ...prev, status: 'awaiting_handoff', statusText: 'Waiting for you' } : prev
+          );
+          break;
+
+        case 'RUN_COMPLETE':
+          setActiveRun(null);
+          setPendingApproval(null);
+          setPendingHandoff(null);
+          setConversations((prev) => {
+            const exists = prev.some((c) => c.id === event.conversation.id);
+            if (!exists) return [event.conversation, ...prev];
+            return prev.map((c) => (c.id === event.conversation.id ? event.conversation : c));
+          });
+          break;
+
+        case 'RUN_ERROR':
+          setActiveRun(null);
+          setPendingApproval(null);
+          setPendingHandoff(null);
+          setConversations((prev) =>
+            prev.map((c) => {
+              if (c.id !== event.conversationId) return c;
+              const msgs = [...c.uiMessages];
+              const last = msgs[msgs.length - 1];
+              if (last?.role === 'model') {
+                msgs[msgs.length - 1] = { ...last, error: event.error };
+              }
+              return { ...c, uiMessages: msgs };
+            })
+          );
+          break;
+
+        case 'SCREENSHOT_CAPTURED':
+          setAttachments((prev) => [...prev, event.attachment]);
+          break;
+
+        case 'RECORDING_UPDATED':
+          if (prevRecordingActiveRef.current && !event.active && event.steps.length > 0) {
+            setRecordedDraftSteps(event.steps);
+          }
+          prevRecordingActiveRef.current = event.active;
+          setRecording({ active: event.active, tabId: event.tabId, steps: event.steps });
+          break;
+
+        case 'QUEUED_ACTION':
+          if (event.action.mode) setMode(event.action.mode);
+          if (event.action.attachScreenshot) {
+            post({ type: 'CAPTURE_SCREENSHOT' });
+          }
+          if (event.action.prompt) {
+            if (event.action.autoSend) {
+              post({
+                type: 'SEND_MESSAGE',
+                text: event.action.prompt,
+                mode: event.action.mode ?? mode,
+                model,
+                permissionMode,
+                attachments: [],
+                attachedTabIds: [],
+                autoAttachPageContext,
+              });
+            } else {
+              setComposerText(event.action.prompt);
+            }
+          }
+          post({ type: 'CONSUME_QUEUED_ACTION', actionId: event.action.id });
+          break;
+
+        case 'CONNECTION_RESULT':
+          setConnectionState({
+            pending: false,
+            ok: event.ok,
+            error: event.error,
+          });
+          break;
+
+        case 'SHORTCUTS_UPDATED':
+          setShortcuts(event.shortcuts);
+          break;
+
+        case 'SCHEDULES_UPDATED':
+          setSchedules(event.schedules);
+          setScheduleLogs(event.scheduleLogs);
+          break;
+      }
+    };
+
+    const connect = () => {
+      if (disposed || typeof chrome === 'undefined' || !chrome.runtime?.connect) {
+        setLoading(false);
+        return;
+      }
+
+      const port = chrome.runtime.connect({ name: SIDEPANEL_PORT_NAME });
+      portRef.current = port;
+      setConnected(true);
+
+      port.onMessage.addListener(handleEvent);
+      port.onDisconnect.addListener(() => {
+        setConnected(false);
+        portRef.current = null;
+        if (!disposed) {
+          reconnectTimer = setTimeout(connect, 500);
+        }
+      });
+
+      port.postMessage({ type: 'GET_STATE' } satisfies PanelToBackgroundMessage);
+    };
+
+    connect();
+
+    return () => {
+      disposed = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      portRef.current?.disconnect();
+    };
+  }, [post]);
+
+  // Keep Service Worker alive during active runs
+  useEffect(() => {
+    if (!activeRun) return;
+    const timer = setInterval(() => {
+      post({ type: 'PING' });
+    }, 20000);
+    return () => clearInterval(timer);
+  }, [activeRun, post]);
+
+  const activeConversation = useMemo(
+    () => conversations.find((c) => c.id === activeConversationId) ?? null,
+    [conversations, activeConversationId]
+  );
+
+  const availableModels: ModelOption[] = useMemo(
+    () => mergeModels(CURATED_MODELS, settings.fetchedModels, settings.customModels),
+    [settings.fetchedModels, settings.customModels]
+  );
+
+  const sendMessage = useCallback(
+    (overrideText?: string, overrideMode?: AgentMode) => {
+      const text = (overrideText ?? composerText).trim();
+      if (!text && attachments.length === 0) return;
+      if (activeRun) return;
+
+      post({
+        type: 'SEND_MESSAGE',
+        conversationId: activeConversationId ?? undefined,
+        text: text || 'Analyze the attached content.',
+        mode: overrideMode ?? mode,
+        model,
+        permissionMode,
+        attachments,
+        attachedTabIds,
+        autoAttachPageContext,
+      });
+
+      if (!overrideText) {
+        setComposerText('');
+      }
+      setAttachments([]);
+    },
+    [
+      activeConversationId,
+      activeRun,
+      attachedTabIds,
+      attachments,
+      autoAttachPageContext,
+      composerText,
+      mode,
+      model,
+      permissionMode,
+      post,
+    ]
+  );
+
+  const abortRun = useCallback(() => {
+    post({ type: 'ABORT_RUN', runId: activeRun?.runId });
+  }, [activeRun?.runId, post]);
+
+  const decideApproval = useCallback(
+    (decision: ApprovalDecision) => {
+      if (!pendingApproval) return;
+      const id = pendingApproval.approvalId;
+      setPendingApproval(null);
+      post({ type: 'APPROVAL_DECISION', approvalId: id, decision });
+    },
+    [pendingApproval, post]
+  );
+
+  const resolveHandoff = useCallback(
+    (resume: boolean, note?: string) => {
+      if (!pendingHandoff) return;
+      const id = pendingHandoff.handoffId;
+      setPendingHandoff(null);
+      post({ type: 'HANDOFF_RESUME', handoffId: id, resume, note });
+    },
+    [pendingHandoff, post]
+  );
+
+  const testConnection = useCallback(
+    (apiKey: string, baseUrl: string) => {
+      setConnectionState({ pending: true });
+      post({ type: 'TEST_CONNECTION', apiKey, baseUrl });
+    },
+    [post]
+  );
+
+  const syncModels = useCallback(
+    (apiKey?: string, baseUrl?: string) => {
+      setConnectionState({ pending: true });
+      post({ type: 'SYNC_MODELS', apiKey, baseUrl });
+    },
+    [post]
+  );
+
+  const newChat = useCallback(() => {
+    setActiveConversationId(null);
+    setAttachments([]);
+    setPendingApproval(null);
+    setPendingHandoff(null);
+  }, []);
+
+  return {
+    loading,
+    connected,
+    settings,
+    conversations,
+    activeConversation,
+    activeConversationId,
+    setActiveConversationId,
+    shortcuts,
+    schedules,
+    scheduleLogs,
+    activeTab,
+    openTabs,
+    availableModels,
+    mode,
+    setMode,
+    model,
+    setModel,
+    permissionMode,
+    setPermissionMode,
+    autoAttachPageContext,
+    setAutoAttachPageContext,
+    attachments,
+    setAttachments,
+    attachedTabIds,
+    setAttachedTabIds,
+    composerText,
+    setComposerText,
+    activeRun,
+    pendingApproval,
+    pendingHandoff,
+    recording,
+    recordedDraftSteps,
+    setRecordedDraftSteps,
+    connectionState,
+    post,
+    sendMessage,
+    abortRun,
+    decideApproval,
+    resolveHandoff,
+    testConnection,
+    syncModels,
+    newChat,
+  };
+}

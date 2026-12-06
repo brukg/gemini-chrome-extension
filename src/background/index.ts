@@ -46,6 +46,7 @@ import { runAgentTurn } from './agent-loop';
 import { detachAllDebuggers, getCdpLogs, installCdpListeners } from './cdp';
 import {
   ensureGeminiWebSession,
+  handleBridgeTabRemoved,
   listGeminiWebModels,
   openGeminiDrivePicker,
   openGeminiSignInTab,
@@ -288,6 +289,7 @@ async function handleSendMessage(msg: Extract<PanelToBackgroundMessage, { type: 
 
   try {
     const streamProvider = createStreamProvider(effectiveSettings, conversation.id, {
+      existingWebThreadUrl: conversation.webThreadUrl,
       webModel: msg.webModel || effectiveSettings.webModel,
       activeTools: msg.activeTools,
       onWebStatusChange: (status) => {
@@ -918,8 +920,8 @@ function setupLifecycleListeners(): void {
       void broadcastTabsChanged();
     }
   });
-  chrome.tabs.onRemoved.addListener(() => {
-    void broadcastTabsChanged();
+  chrome.tabs.onRemoved.addListener((tabId) => {
+    void handleBridgeTabRemoved(tabId).then(() => broadcastTabsChanged());
   });
 
   chrome.runtime.onMessage.addListener((message, sender, _sendResponse) => {

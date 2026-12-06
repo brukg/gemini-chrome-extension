@@ -102,7 +102,7 @@ function startMockServer() {
       return;
     }
 
-    // 2. Signed-in gemini.google.com web UI simulation (with bard-mode-switcher & tools)
+    // 2. Signed-in gemini.google.com web UI simulation (with bard-mode-switcher, tools, & isolated threads)
     if (req.method === 'GET' && url.pathname === '/gemini-web') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(`<!doctype html>
@@ -146,6 +146,18 @@ function startMockServer() {
       const toolsBtn = document.getElementById('tools-btn');
       const toolsMenu = document.getElementById('tools-menu');
 
+      const params = new URLSearchParams(location.search);
+      const initialThread = params.get('thread') || '';
+      if (initialThread === 'personal') {
+        const personalMsg = document.createElement('model-response');
+        personalMsg.innerHTML = '<message-content><p>User personal chat — DO NOT TOUCH</p></message-content>';
+        feed.appendChild(personalMsg);
+      } else if (initialThread) {
+        const savedMsg = document.createElement('model-response');
+        savedMsg.innerHTML = '<message-content><p>Restored thread ' + initialThread + '</p></message-content>';
+        feed.appendChild(savedMsg);
+      }
+
       modeBtn.addEventListener('click', () => {
         modelMenu.style.display = modelMenu.style.display === 'none' ? 'block' : 'none';
       });
@@ -179,16 +191,27 @@ function startMockServer() {
 
       newChatBtn.addEventListener('click', () => {
         feed.innerHTML = '';
+        history.replaceState(null, '', '/gemini-web');
       });
 
+      function ensureThreadId() {
+        const cur = new URLSearchParams(location.search).get('thread');
+        if (!cur) {
+          const tid = 'ext-' + Math.random().toString(36).slice(2, 8);
+          history.replaceState(null, '', '/gemini-web?thread=' + tid);
+        }
+        return new URLSearchParams(location.search).get('thread');
+      }
+
       function appendModelReply(renderFn) {
+        const threadId = ensureThreadId();
         const resp = document.createElement('model-response');
         const content = document.createElement('message-content');
         content.setAttribute('aria-busy', 'true');
         resp.appendChild(content);
         feed.appendChild(resp);
         setTimeout(() => {
-          renderFn(content);
+          renderFn(content, threadId);
           content.removeAttribute('aria-busy');
         }, 50);
       }
@@ -208,15 +231,22 @@ function startMockServer() {
         editor.textContent = '';
 
         if (prompt.includes('Summarize the revenue')) {
-          appendModelReply((el) => {
-            el.innerHTML = '<p>[' + currentModel + '] Quarterly revenue reached <strong>$4.2M</strong> with <strong>99.95%</strong> uptime.</p>';
+          appendModelReply((el, tid) => {
+            el.innerHTML = '<p>[' + currentModel + ' | ' + tid + '] Quarterly revenue reached <strong>$4.2M</strong> with <strong>99.95%</strong> uptime.</p>';
+          });
+          return;
+        }
+
+        if (prompt.includes('Follow-up in canvas chat')) {
+          appendModelReply((el, tid) => {
+            el.innerHTML = '<p>Resumed thread ' + tid + ' cleanly!</p>';
           });
           return;
         }
 
         if (prompt.includes('Inspect attached notes')) {
-          appendModelReply((el) => {
-            el.innerHTML = '<p>[' + currentModel + '] Canvas note received.</p><pre><code class="language-html">&lt;h1&gt;Canvas Preview OK&lt;/h1&gt;</code></pre>';
+          appendModelReply((el, tid) => {
+            el.innerHTML = '<p>[' + currentModel + ' | ' + tid + '] Canvas note received.</p><pre><code class="language-html">&lt;h1&gt;Canvas Preview OK&lt;/h1&gt;</code></pre>';
           });
           return;
         }
@@ -256,8 +286,8 @@ function startMockServer() {
           return;
         }
 
-        appendModelReply((el) => {
-          el.innerHTML = '<p>Echo (' + currentModel + '): ' + prompt.slice(0, 60) + '</p>';
+        appendModelReply((el, tid) => {
+          el.innerHTML = '<p>Echo (' + currentModel + ' | ' + tid + '): ' + prompt.slice(0, 60) + '</p>';
         });
       });
     </script>
@@ -359,8 +389,16 @@ async function run() {
     const extensionId = new URL(sw.url()).host;
     console.log(`Loaded extension ID: ${extensionId}`);
 
+    // Simulated user's pre-existing Gemini tab — extension must NEVER hijack or append into it!
+    const userPersonalGeminiPage = await context.newPage();
+    await userPersonalGeminiPage.goto(`${baseUrl}/gemini-web?thread=personal`, {
+      waitUntil: 'domcontentloaded',
+    });
+
+    // Bring fixturePage into focus last so lastAccessed points to /fixture
     const fixturePage = await context.newPage();
     await fixturePage.goto(`${baseUrl}/fixture`, { waitUntil: 'domcontentloaded' });
+    await fixturePage.bringToFront();
 
     // Verify Floating Selection Toolbar on webpage when selecting text
     await fixturePage.evaluate(() => {
@@ -454,7 +492,9 @@ async function run() {
     await sidepanelPage.fill('textarea', 'Inspect attached notes');
     await sidepanelPage.click('[data-testid="send-btn"]');
     await sidepanelPage.waitForFunction(
-      () => document.body.innerText.includes('[Thinking] Canvas note received.'),
+      () =>
+        document.body.innerText.includes('[Thinking') &&
+        document.body.innerText.includes('Canvas note received.'),
       null,
       { timeout: 15000 }
     );
@@ -466,17 +506,36 @@ async function run() {
     await sidepanelPage.waitForSelector('[data-testid="canvas-preview-modal"]', { timeout: 5000 });
     await sidepanelPage.click('button[aria-label="Close Canvas preview"]');
 
-    // 4. Ask Mode with switched Thinking model
+    // 4. Ask Mode with switched Thinking model (must open a NEW thread distinct from Chat 1)
     await sidepanelPage.click('button[aria-label="New Chat"]');
     await sidepanelPage.click('button:has-text("Ask")');
     await sidepanelPage.fill('textarea', 'Summarize the revenue numbers on this page');
     await sidepanelPage.click('[data-testid="send-btn"]');
     await sidepanelPage.waitForFunction(
-      () => document.body.innerText.includes('[Thinking]') && document.body.innerText.includes('$4.2M'),
+      () => document.body.innerText.includes('[Thinking') && document.body.innerText.includes('$4.2M'),
       null,
       { timeout: 15000 }
     );
     await sidepanelPage.waitForSelector('[data-testid="send-btn"]', { timeout: 10000 });
+
+    // Reopen Chat 1 ("Inspect attached notes") from History drawer and verify it resumes its own saved thread!
+    await sidepanelPage.click('button[aria-label="Chat History"]');
+    await sidepanelPage.click('button:has-text("Inspect attached notes")');
+    await sidepanelPage.waitForSelector('[data-testid="send-btn"]', { timeout: 5000 });
+    await sidepanelPage.fill('textarea', 'Follow-up in canvas chat');
+    await sidepanelPage.click('[data-testid="send-btn"]');
+    await sidepanelPage.waitForFunction(
+      () => document.body.innerText.includes('Resumed thread ext-'),
+      null,
+      { timeout: 15000 }
+    );
+    await sidepanelPage.waitForSelector('[data-testid="send-btn"]', { timeout: 10000 });
+
+    // Verify user's personal Gemini tab was completely untouched (still only 1 personal message!)
+    const personalRespCount = await userPersonalGeminiPage.locator('model-response').count();
+    assert.equal(personalRespCount, 1, 'Expected user personal Gemini tab to remain untouched');
+    const personalText = await userPersonalGeminiPage.textContent('#chat-feed');
+    assert.ok(personalText?.includes('User personal chat — DO NOT TOUCH'));
 
     // 5. Agent Mode + Approvals + Real DOM update
     await sidepanelPage.click('button[aria-label="New Chat"]');

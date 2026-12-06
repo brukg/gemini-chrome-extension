@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Download, MessageSquare, Search, Trash2 } from 'lucide-react';
+import { Download, ExternalLink, MessageSquare, Search, Trash2 } from 'lucide-react';
 import type { Conversation } from '../../shared/types';
 
 interface HistoryDrawerProps {
@@ -103,6 +103,17 @@ export function HistoryDrawer({
                   </button>
 
                   <div className="flex items-center gap-1 shrink-0">
+                    {conv.webThreadUrl && (
+                      <a
+                        href={conv.webThreadUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title="Open thread in Gemini"
+                        className="p-1 rounded text-slate-400 hover:text-blue-600 hover:bg-slate-100 dark:hover:bg-slate-800"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </a>
+                    )}
                     <button
                       type="button"
                       title="Export Markdown"

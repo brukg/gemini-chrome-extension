@@ -12,6 +12,7 @@ export function createStreamProvider(
   settings: ExtensionSettings,
   conversationId: string,
   opts: {
+    existingWebThreadUrl?: string;
     webModel?: string;
     activeTools?: WebToolMode[];
     onWebStatusChange?: (status: WebSessionStatus) => void;
@@ -29,11 +30,12 @@ export function createStreamProvider(
     return (params, callbacks, signal) => streamGenerateContent(params, callbacks, signal);
   }
 
-  // Default: 'web' — uses signed-in Chrome gemini.google.com session with zero API key
+  // Default: 'web' — uses dedicated pinned Chrome gemini.google.com tab with isolated threads
   return (params, callbacks, signal) =>
     streamViaGeminiWeb(
       {
         conversationId,
+        existingWebThreadUrl: opts.existingWebThreadUrl,
         geminiWebUrl: settings.geminiWebUrl,
         webModel: opts.webModel || settings.webModel,
         activeTools: opts.activeTools,

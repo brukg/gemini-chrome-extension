@@ -21,6 +21,8 @@ export const DEFAULT_WEB_MODELS: WebModelOption[] = [
   { id: 'pro', name: 'Pro', description: 'Advanced math, code & deep analysis' },
 ];
 
+const BRIDGE_SESSION_KEY = 'gemini_web_bridge_state';
+
 const TOOL_MODE_HINTS: Record<WebToolMode, string> = {
   deep_research:
     '[Mode: Deep Research] Conduct thorough, multi-step analysis with structured findings and cited sources.',
@@ -34,10 +36,65 @@ const TOOL_MODE_HINTS: Record<WebToolMode, string> = {
 
 let bridgeTabId: number | null = null;
 let bridgeConversationId: string | null = null;
+let hydrated = false;
 let lastWebStatus: WebSessionStatus = {
   state: 'unknown',
   availableModels: DEFAULT_WEB_MODELS,
 };
+
+export function __resetBridgeStateForTests(): void {
+  bridgeTabId = null;
+  bridgeConversationId = null;
+  hydrated = false;
+  lastWebStatus = { state: 'unknown', availableModels: DEFAULT_WEB_MODELS };
+}
+
+async function hydrateBridgeState(): Promise<void> {
+  if (hydrated) return;
+  hydrated = true;
+  try {
+    if (typeof chrome !== 'undefined' && chrome.storage?.session) {
+      const data = await chrome.storage.session.get(BRIDGE_SESSION_KEY);
+      const saved = data[BRIDGE_SESSION_KEY] as
+        | { bridgeTabId?: number | null; bridgeConversationId?: string | null }
+        | undefined;
+      if (saved) {
+        if (typeof saved.bridgeTabId === 'number') bridgeTabId = saved.bridgeTabId;
+        if (typeof saved.bridgeConversationId === 'string') {
+          bridgeConversationId = saved.bridgeConversationId;
+        }
+      }
+    }
+  } catch {
+    // session storage unavailable in test env
+  }
+}
+
+async function persistBridgeState(): Promise<void> {
+  try {
+    if (typeof chrome !== 'undefined' && chrome.storage?.session) {
+      await chrome.storage.session.set({
+        [BRIDGE_SESSION_KEY]: { bridgeTabId, bridgeConversationId },
+      });
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export async function handleBridgeTabRemoved(closedTabId: number): Promise<void> {
+  await hydrateBridgeState();
+  if (bridgeTabId === closedTabId) {
+    bridgeTabId = null;
+    bridgeConversationId = null;
+    lastWebStatus = {
+      ...lastWebStatus,
+      state: 'unknown',
+      tabId: undefined,
+    };
+    await persistBridgeState();
+  }
+}
 
 export function getBridgeTabId(): number | null {
   return bridgeTabId;
@@ -55,6 +112,10 @@ function getOriginSafe(url: string): string | null {
   }
 }
 
+function normalizeUrlCompare(url: string): string {
+  return url.replace(/\/+$/, '');
+}
+
 async function ensureBridgeScriptInjected(tabId: number): Promise<void> {
   try {
     const ping = (await chrome.tabs.sendMessage(tabId, { type: 'GEMINI_WEB_CHECK' })) as {
@@ -62,7 +123,7 @@ async function ensureBridgeScriptInjected(tabId: number): Promise<void> {
     };
     if (ping?.ok) return;
   } catch {
-    // Inject bridge dynamically if tab was already open before install or uses a custom URL
+    // Inject bridge dynamically if tab uses custom URL or bridge isn't loaded yet
   }
   await chrome.scripting.executeScript({
     target: { tabId },
@@ -71,112 +132,137 @@ async function ensureBridgeScriptInjected(tabId: number): Promise<void> {
   await new Promise((r) => setTimeout(r, 80));
 }
 
-async function checkTabSession(tabId: number): Promise<WebSessionStatus> {
+async function checkTabSession(tabId: number): Promise<{
+  status: WebSessionStatus;
+  responseCount: number;
+  url: string;
+}> {
   try {
     const tab = await chrome.tabs.get(tabId);
-    if ((tab.url || '').includes('accounts.google.com')) {
+    const tabUrl = tab.url || '';
+    if (tabUrl.includes('accounts.google.com')) {
       return {
-        ...lastWebStatus,
-        state: 'needs_signin',
-        tabId,
-        message: 'Sign in to your Google account on gemini.google.com to continue.',
+        status: {
+          ...lastWebStatus,
+          state: 'needs_signin',
+          tabId,
+          message: 'Sign in to your Google account on gemini.google.com to continue.',
+        },
+        responseCount: 0,
+        url: tabUrl,
       };
     }
 
     await ensureBridgeScriptInjected(tabId);
     const res = (await chrome.tabs.sendMessage(tabId, { type: 'GEMINI_WEB_CHECK' })) as {
       ok?: boolean;
-      data?: { signedIn?: boolean; ready?: boolean; currentModel?: string };
+      data?: {
+        signedIn?: boolean;
+        ready?: boolean;
+        currentModel?: string;
+        responseCount?: number;
+        url?: string;
+      };
     };
 
     if (res?.ok && res.data?.signedIn && res.data?.ready) {
       return {
-        ...lastWebStatus,
-        state: 'connected',
-        tabId,
-        currentModel: res.data.currentModel || lastWebStatus.currentModel,
-        message: 'Connected via signed-in Chrome Gemini session.',
+        status: {
+          ...lastWebStatus,
+          state: 'connected',
+          tabId,
+          currentModel: res.data.currentModel || lastWebStatus.currentModel,
+          message: 'Connected via dedicated Chrome Gemini Web tab.',
+        },
+        responseCount: res.data.responseCount ?? 0,
+        url: res.data.url || tabUrl,
       };
     }
 
     return {
-      ...lastWebStatus,
-      state: 'needs_signin',
-      tabId,
-      message: 'Sign in to Gemini in Chrome to connect.',
+      status: {
+        ...lastWebStatus,
+        state: 'needs_signin',
+        tabId,
+        message: 'Sign in to Gemini in Chrome to connect.',
+      },
+      responseCount: 0,
+      url: tabUrl,
     };
   } catch (err) {
     return {
-      ...lastWebStatus,
-      state: 'error',
-      tabId,
-      message: err instanceof Error ? err.message : String(err),
+      status: {
+        ...lastWebStatus,
+        state: 'error',
+        tabId,
+        message: err instanceof Error ? err.message : String(err),
+      },
+      responseCount: 0,
+      url: '',
     };
   }
 }
 
-async function findExistingBridgeTab(geminiWebUrl: string): Promise<chrome.tabs.Tab | null> {
-  if (bridgeTabId !== null) {
-    try {
-      const existing = await chrome.tabs.get(bridgeTabId);
-      const expectedOrigin = getOriginSafe(geminiWebUrl);
-      if (
-        existing &&
-        (!expectedOrigin ||
-          (existing.url || '').startsWith(expectedOrigin) ||
-          (existing.url || '').includes('accounts.google.com'))
-      ) {
-        return existing;
-      }
-    } catch {
-      bridgeTabId = null;
+// IMPORTANT: Never hijack arbitrary user-opened gemini.google.com tabs!
+// Only inspect the dedicated tab created and owned by this extension.
+async function findOwnedBridgeTab(geminiWebUrl: string): Promise<chrome.tabs.Tab | null> {
+  await hydrateBridgeState();
+  if (bridgeTabId === null) return null;
+
+  try {
+    const existing = await chrome.tabs.get(bridgeTabId);
+    const expectedOrigin = getOriginSafe(geminiWebUrl);
+    const tabUrl = existing.url || existing.pendingUrl || '';
+    if (
+      existing &&
+      (!expectedOrigin ||
+        tabUrl.startsWith(expectedOrigin) ||
+        tabUrl.includes('accounts.google.com'))
+    ) {
+      return existing;
     }
+  } catch {
+    // Tab was closed
   }
 
-  const targetOrigin = getOriginSafe(geminiWebUrl) || 'https://gemini.google.com';
-  const allTabs = await chrome.tabs.query({});
-  const match = allTabs.find(
-    (t) =>
-      typeof t.id === 'number' &&
-      (t.url || '').startsWith(targetOrigin) &&
-      (geminiWebUrl === DEFAULT_GEMINI_WEB_URL ||
-        (t.url || '').includes(new URL(geminiWebUrl).pathname))
-  );
-  if (match && typeof match.id === 'number') {
-    bridgeTabId = match.id;
-    return match;
-  }
+  bridgeTabId = null;
+  bridgeConversationId = null;
+  await persistBridgeState();
   return null;
 }
 
 export async function probeExistingWebSession(
   geminiWebUrl = DEFAULT_GEMINI_WEB_URL
 ): Promise<WebSessionStatus> {
-  const existing = await findExistingBridgeTab(geminiWebUrl);
+  const existing = await findOwnedBridgeTab(geminiWebUrl);
   if (!existing || typeof existing.id !== 'number') {
     lastWebStatus = {
       ...lastWebStatus,
       state: 'unknown',
+      tabId: undefined,
       availableModels: lastWebStatus.availableModels ?? DEFAULT_WEB_MODELS,
     };
     return lastWebStatus;
   }
-  lastWebStatus = await checkTabSession(existing.id);
+  const checked = await checkTabSession(existing.id);
+  lastWebStatus = checked.status;
   return lastWebStatus;
 }
 
 export async function ensureGeminiWebSession(
   geminiWebUrl = DEFAULT_GEMINI_WEB_URL
 ): Promise<WebSessionStatus> {
-  const existing = await findExistingBridgeTab(geminiWebUrl);
+  const existing = await findOwnedBridgeTab(geminiWebUrl);
   if (existing && typeof existing.id === 'number') {
     if (existing.status !== 'complete') {
       await waitForTabComplete(existing.id, 15000);
     }
-    lastWebStatus = await checkTabSession(existing.id);
+    const checked = await checkTabSession(existing.id);
+    lastWebStatus = checked.status;
     return lastWebStatus;
   }
 
+  // Create a quiet, dedicated pinned background tab so user's existing Gemini tabs are NEVER touched
   const created = await chrome.tabs.create({
     url: geminiWebUrl,
     active: false,
@@ -184,14 +270,22 @@ export async function ensureGeminiWebSession(
   });
 
   if (typeof created.id !== 'number') {
-    lastWebStatus = { ...lastWebStatus, state: 'error', message: 'Failed to open Gemini background tab.' };
+    lastWebStatus = {
+      ...lastWebStatus,
+      state: 'error',
+      message: 'Failed to open dedicated Gemini background tab.',
+    };
     return lastWebStatus;
   }
 
   bridgeTabId = created.id;
+  bridgeConversationId = null;
+  await persistBridgeState();
+
   await waitForTabComplete(created.id, 15000);
   await new Promise((r) => setTimeout(r, 350));
-  lastWebStatus = await checkTabSession(created.id);
+  const checked = await checkTabSession(created.id);
+  lastWebStatus = checked.status;
   return lastWebStatus;
 }
 
@@ -238,7 +332,12 @@ export async function listGeminiWebModels(
 export async function selectGeminiWebModel(
   geminiWebUrl = DEFAULT_GEMINI_WEB_URL,
   modelName: string
-): Promise<{ selected: boolean; currentModel: string; models: WebModelOption[]; status: WebSessionStatus }> {
+): Promise<{
+  selected: boolean;
+  currentModel: string;
+  models: WebModelOption[];
+  status: WebSessionStatus;
+}> {
   const status = await ensureGeminiWebSession(geminiWebUrl);
   if (status.state !== 'connected' || typeof status.tabId !== 'number') {
     return {
@@ -285,7 +384,6 @@ export async function openGeminiDrivePicker(
     return { opened: false };
   }
 
-  // Focus the Gemini tab so the user can interact with the native Google Drive picker modal
   await chrome.tabs.update(status.tabId, { active: true, pinned: false });
   const tab = await chrome.tabs.get(status.tabId);
   if (tab.windowId) {
@@ -305,21 +403,25 @@ export async function openGeminiDrivePicker(
 export async function openGeminiSignInTab(
   geminiWebUrl = DEFAULT_GEMINI_WEB_URL
 ): Promise<WebSessionStatus> {
-  const existing = await findExistingBridgeTab(geminiWebUrl);
+  const existing = await findOwnedBridgeTab(geminiWebUrl);
   if (existing && typeof existing.id === 'number') {
     await chrome.tabs.update(existing.id, { active: true, pinned: false });
     if (existing.windowId) {
       await chrome.windows.update(existing.windowId, { focused: true }).catch(() => {});
     }
-    lastWebStatus = await checkTabSession(existing.id);
+    const checked = await checkTabSession(existing.id);
+    lastWebStatus = checked.status;
     return lastWebStatus;
   }
 
   const created = await chrome.tabs.create({ url: geminiWebUrl, active: true });
   if (typeof created.id === 'number') {
     bridgeTabId = created.id;
+    bridgeConversationId = null;
+    await persistBridgeState();
     await waitForTabComplete(created.id, 15000);
-    lastWebStatus = await checkTabSession(created.id);
+    const checked = await checkTabSession(created.id);
+    lastWebStatus = checked.status;
     return lastWebStatus;
   }
   return { ...lastWebStatus, state: 'error', message: 'Could not open Gemini sign-in tab.' };
@@ -327,21 +429,68 @@ export async function openGeminiSignInTab(
 
 export async function startNewGeminiWebChat(geminiWebUrl = DEFAULT_GEMINI_WEB_URL): Promise<void> {
   bridgeConversationId = null;
-  const existing = await findExistingBridgeTab(geminiWebUrl);
+  await persistBridgeState();
+
+  const existing = await findOwnedBridgeTab(geminiWebUrl);
   if (existing && typeof existing.id === 'number') {
     try {
       await ensureBridgeScriptInjected(existing.id);
       const res = (await chrome.tabs.sendMessage(existing.id, { type: 'GEMINI_WEB_NEW_CHAT' })) as {
-        data?: { reset?: boolean };
+        data?: { reset?: boolean; url?: string };
       };
-      if (!res?.data?.reset) {
+      if (!res?.data?.reset || (res.data.url && normalizeUrlCompare(res.data.url) !== normalizeUrlCompare(geminiWebUrl))) {
         await chrome.tabs.update(existing.id, { url: geminiWebUrl });
         await waitForTabComplete(existing.id, 15000);
+        await new Promise((r) => setTimeout(r, 250));
+        await ensureBridgeScriptInjected(existing.id);
       }
     } catch {
-      // Ignore if tab closed
+      await chrome.tabs.update(existing.id, { url: geminiWebUrl }).catch(() => {});
+      await waitForTabComplete(existing.id, 15000);
     }
   }
+}
+
+async function prepareThreadOnBridgeTab(
+  tabId: number,
+  geminiWebUrl: string,
+  conversationId: string,
+  existingWebThreadUrl?: string
+): Promise<{ isFreshThread: boolean }> {
+  await hydrateBridgeState();
+
+  // Case 1: Already active on the exact same conversation in the owned bridge tab
+  if (bridgeConversationId === conversationId) {
+    return { isFreshThread: false };
+  }
+
+  const checked = await checkTabSession(tabId);
+
+  // Case 2: Resuming an earlier Side Panel conversation from History with a saved thread URL
+  if (existingWebThreadUrl) {
+    if (normalizeUrlCompare(checked.url) !== normalizeUrlCompare(existingWebThreadUrl)) {
+      await chrome.tabs.update(tabId, { url: existingWebThreadUrl });
+      await waitForTabComplete(tabId, 15000);
+      await new Promise((r) => setTimeout(r, 300));
+      await ensureBridgeScriptInjected(tabId);
+    }
+    bridgeConversationId = conversationId;
+    await persistBridgeState();
+    return { isFreshThread: false };
+  }
+
+  // Case 3: Brand-new Side Panel conversation -> ALWAYS ensure a clean, empty Gemini thread
+  const needsReset =
+    checked.responseCount > 0 ||
+    normalizeUrlCompare(checked.url) !== normalizeUrlCompare(geminiWebUrl);
+
+  if (needsReset) {
+    await startNewGeminiWebChat(geminiWebUrl);
+  }
+
+  bridgeConversationId = conversationId;
+  await persistBridgeState();
+  return { isFreshThread: true };
 }
 
 function buildWebPromptForTurn(
@@ -420,6 +569,7 @@ function buildWebPromptForTurn(
 export async function streamViaGeminiWeb(
   opts: {
     conversationId: string;
+    existingWebThreadUrl?: string;
     geminiWebUrl?: string;
     webModel?: string;
     activeTools?: WebToolMode[];
@@ -434,7 +584,7 @@ export async function streamViaGeminiWeb(
   opts.onStatusChange?.({
     ...lastWebStatus,
     state: 'connecting',
-    message: 'Connecting to Gemini in Chrome...',
+    message: 'Connecting to dedicated Gemini Web tab...',
   });
 
   const status = await ensureGeminiWebSession(webUrl);
@@ -447,11 +597,12 @@ export async function streamViaGeminiWeb(
   }
 
   const tabId = status.tabId;
-  const isFreshThread = bridgeConversationId !== opts.conversationId;
-  if (isFreshThread && bridgeConversationId !== null) {
-    await startNewGeminiWebChat(webUrl);
-  }
-  bridgeConversationId = opts.conversationId;
+  const { isFreshThread } = await prepareThreadOnBridgeTab(
+    tabId,
+    webUrl,
+    opts.conversationId,
+    opts.existingWebThreadUrl
+  );
 
   const { prompt, files } = buildWebPromptForTurn(params, isFreshThread, opts.activeTools);
   const requestId = createId('webreq');
@@ -488,6 +639,7 @@ export async function streamViaGeminiWeb(
         delta?: string;
         fullText?: string;
         generatedImages?: Array<{ url: string; alt?: string }>;
+        threadUrl?: string;
         error?: string;
         needsSignIn?: boolean;
       };
@@ -541,6 +693,7 @@ export async function streamViaGeminiWeb(
           thought: '',
           finishReason: 'STOP',
           generatedImages: m.generatedImages,
+          webThreadUrl: m.threadUrl,
         });
       } else if (m.type === 'GEMINI_WEB_ERROR') {
         if (settled) return;

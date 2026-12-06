@@ -82,8 +82,10 @@ export async function getTargetTab(preferredTabId?: number): Promise<TabInfo | n
     if (activeNonSelf && !isRestrictedUrl(activeNonSelf.url)) {
       return activeNonSelf;
     }
-    const httpTab = nonSelf.find((t) => !isRestrictedUrl(t.url));
-    if (httpTab) return httpTab;
+    const httpTabs = nonSelf
+      .filter((t) => !isRestrictedUrl(t.url))
+      .sort((a, b) => (b.lastAccessed ?? 0) - (a.lastAccessed ?? 0));
+    if (httpTabs[0]) return httpTabs[0];
     return activeNonSelf ?? nonSelf[0];
   };
 

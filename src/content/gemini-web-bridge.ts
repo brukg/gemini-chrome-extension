@@ -499,6 +499,7 @@ async function handleSendPrompt(req: Extract<GeminiWebRequest, { type: 'GEMINI_W
         requestId: req.requestId,
         fullText: finalText,
         generatedImages,
+        threadUrl: location.href,
       });
       return;
     }
@@ -507,7 +508,12 @@ async function handleSendPrompt(req: Extract<GeminiWebRequest, { type: 'GEMINI_W
       const finalText = lastText;
       stopActiveObserver();
       if (finalText.trim()) {
-        notifyBackground({ type: 'GEMINI_WEB_DONE', requestId: req.requestId, fullText: finalText });
+        notifyBackground({
+          type: 'GEMINI_WEB_DONE',
+          requestId: req.requestId,
+          fullText: finalText,
+          threadUrl: location.href,
+        });
       } else {
         notifyBackground({
           type: 'GEMINI_WEB_ERROR',
@@ -535,16 +541,22 @@ function handleAbort(): void {
   stopActiveObserver();
 }
 
-function handleNewChat(): { reset: boolean } {
+async function handleNewChat(): Promise<{ reset: boolean; url: string }> {
   stopActiveObserver();
   const newChatBtn = document.querySelector<HTMLElement>(
     'button[aria-label*="New chat" i], a[aria-label*="New chat" i], a[href="/app"], [data-testid="new-chat-button"]'
   );
   if (newChatBtn) {
     newChatBtn.click();
-    return { reset: true };
+    for (let i = 0; i < 10; i++) {
+      await new Promise((r) => setTimeout(r, 60));
+      if (findResponseElements().length === 0) {
+        return { reset: true, url: location.href };
+      }
+    }
+    return { reset: findResponseElements().length === 0, url: location.href };
   }
-  return { reset: false };
+  return { reset: false, url: location.href };
 }
 
 if (!window.__GEMINI_WEB_BRIDGE_LOADED__) {
@@ -561,7 +573,11 @@ if (!window.__GEMINI_WEB_BRIDGE_LOADED__) {
         case 'GEMINI_WEB_CHECK':
           sendResponse({
             ok: true,
-            data: { ...checkSignedIn(), currentModel: getCurrentWebModelName(document) },
+            data: {
+              ...checkSignedIn(),
+              currentModel: getCurrentWebModelName(document),
+              responseCount: findResponseElements().length,
+            },
           });
           return false;
 
@@ -600,8 +616,10 @@ if (!window.__GEMINI_WEB_BRIDGE_LOADED__) {
           return false;
 
         case 'GEMINI_WEB_NEW_CHAT':
-          sendResponse({ ok: true, data: handleNewChat() });
-          return false;
+          void handleNewChat()
+            .then((data) => sendResponse({ ok: true, data }))
+            .catch((err) => sendResponse({ ok: false, error: String(err) }));
+          return true;
 
         default:
           return false;

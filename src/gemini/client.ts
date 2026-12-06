@@ -35,6 +35,7 @@ export interface StreamGenerateResult {
   finishReason?: string;
   usage?: GeminiUsageMetadata;
   generatedImages?: Array<{ url: string; alt?: string }>;
+  webThreadUrl?: string;
 }
 
 interface RawGeminiSseChunk {

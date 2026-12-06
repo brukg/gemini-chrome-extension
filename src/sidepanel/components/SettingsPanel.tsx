@@ -152,7 +152,7 @@ export function SettingsPanel({
                 </span>
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                Uses your active Google Gemini login in Chrome automatically, just like Claude in Chrome.
+                Opens its own dedicated pinned background Gemini tab and keeps separate per-chat threads so your other Gemini tabs stay untouched.
               </p>
             </div>
           </button>

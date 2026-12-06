@@ -146,6 +146,9 @@ export async function runAgentTurn(
       if (response.usage) {
         modelMsg.usage = response.usage;
       }
+      if (response.webThreadUrl) {
+        conversation.webThreadUrl = response.webThreadUrl;
+      }
       if (response.generatedImages && response.generatedImages.length > 0) {
         modelMsg.generatedImages = [
           ...(modelMsg.generatedImages || []),

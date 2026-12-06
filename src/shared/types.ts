@@ -165,6 +165,7 @@ export interface Conversation {
   updatedAt: number;
   mode: AgentMode;
   model: string;
+  webThreadUrl?: string;
   uiMessages: UIMessage[];
   apiContents: GeminiContent[];
 }

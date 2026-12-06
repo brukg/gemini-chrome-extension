@@ -1,9 +1,16 @@
+export type AuthProvider = 'web' | 'builtin' | 'api';
 export type PermissionMode = 'ask' | 'auto-safe' | 'auto';
 export type AgentMode = 'ask' | 'agent';
 export type ThinkingLevel = 'off' | 'low' | 'medium' | 'high';
 export type ThemeMode = 'system' | 'light' | 'dark';
 export type ActionRisk = 'read' | 'write' | 'high';
 export type SitePermissionOverride = 'auto-safe' | 'blocked';
+
+export interface WebSessionStatus {
+  state: 'unknown' | 'connected' | 'connecting' | 'needs_signin' | 'error';
+  tabId?: number;
+  message?: string;
+}
 
 export interface ModelOption {
   id: string;
@@ -15,6 +22,8 @@ export interface ModelOption {
 }
 
 export interface ExtensionSettings {
+  authProvider: AuthProvider;
+  geminiWebUrl: string;
   apiKey: string;
   baseUrl: string;
   model: string;
@@ -288,6 +297,7 @@ export type ApprovalDecision = 'approve' | 'allow-site' | 'deny';
 
 export interface ExtensionStateSnapshot {
   settings: ExtensionSettings;
+  webSession: WebSessionStatus;
   conversations: Conversation[];
   shortcuts: WorkflowShortcut[];
   schedules: ScheduledTask[];
@@ -304,6 +314,9 @@ export interface ExtensionStateSnapshot {
 export type PanelToBackgroundMessage =
   | { type: 'PING' }
   | { type: 'GET_STATE' }
+  | { type: 'CHECK_WEB_SESSION'; ensureTab?: boolean }
+  | { type: 'OPEN_GEMINI_SIGNIN' }
+  | { type: 'START_NEW_WEB_CHAT' }
   | {
       type: 'SEND_MESSAGE';
       conversationId?: string;
@@ -338,6 +351,7 @@ export type BackgroundToPanelEvent =
   | { type: 'PONG' }
   | { type: 'STATE_SNAPSHOT'; state: ExtensionStateSnapshot }
   | { type: 'SETTINGS_UPDATED'; settings: ExtensionSettings }
+  | { type: 'WEB_SESSION_UPDATED'; status: WebSessionStatus }
   | { type: 'CONVERSATION_UPDATED'; conversation: Conversation }
   | { type: 'ACTIVE_TAB_CHANGED'; activeTab: TabInfo | null; openTabs: TabInfo[] }
   | { type: 'RUN_STARTED'; runId: string; conversationId: string; statusText: string }
@@ -383,3 +397,16 @@ export interface ContentResponse<T = Record<string, unknown>> {
   data?: T;
   error?: string;
 }
+
+export type GeminiWebRequest =
+  | { type: 'GEMINI_WEB_CHECK' }
+  | {
+      type: 'GEMINI_WEB_SEND';
+      requestId: string;
+      prompt: string;
+      images?: Array<{ mimeType: string; data: string; name: string }>;
+      stabilityMs?: number;
+    }
+  | { type: 'GEMINI_WEB_ABORT'; requestId?: string }
+  | { type: 'GEMINI_WEB_NEW_CHAT' };
+

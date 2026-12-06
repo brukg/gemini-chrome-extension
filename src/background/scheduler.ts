@@ -1,4 +1,3 @@
-import { streamGenerateContent } from '../gemini/client';
 import { createId, SCHEDULE_ALARM_PREFIX } from '../shared/messaging';
 import { isSafeNavigationUrl } from '../shared/safety';
 import {
@@ -11,6 +10,7 @@ import {
 } from '../shared/storage';
 import type { Conversation, ScheduleRunLog, ScheduledTask } from '../shared/types';
 import { runAgentTurn } from './agent-loop';
+import { createStreamProvider } from './provider';
 import { getTargetTab, openNewTab, sendToContent } from './tab-manager';
 import { executeBrowserTool } from './tool-executor';
 
@@ -46,14 +46,14 @@ export async function executeScheduledTask(
   }
 
   const settings = await getSettings();
-  if (!settings.apiKey) {
+  if (settings.authProvider === 'api' && !settings.apiKey) {
     const failLog: ScheduleRunLog = {
       id: createId('schedlog'),
       scheduleId: task.id,
       scheduleName: task.name,
       timestamp: Date.now(),
       ok: false,
-      summary: 'Skipped: Gemini API key is not configured.',
+      summary: 'Skipped: Gemini API key is not configured for API provider.',
       error: 'Missing API key',
     };
     const logs = await appendScheduleLog(failLog);
@@ -87,9 +87,10 @@ export async function executeScheduledTask(
 
   let logEntry: ScheduleRunLog;
   try {
+    const streamProvider = createStreamProvider(headlessSettings, conversation.id);
     const resultConv = await runAgentTurn(
       {
-        streamGenerate: streamGenerateContent,
+        streamGenerate: streamProvider,
         executeTool: (name, args) =>
           executeBrowserTool(name, args, {
             runId: createId('schedrun'),

@@ -1,6 +1,7 @@
 import { isRestrictedUrl, isSafeNavigationUrl } from '../shared/safety';
 import type { ContentRequest, ContentResponse, Rect, TabInfo } from '../shared/types';
 import { cdpCaptureScreenshot } from './cdp';
+import { getBridgeTabId } from './gemini-web';
 
 function getOwnExtensionPrefix(): string {
   try {
@@ -26,6 +27,7 @@ export function toTabInfo(tab: chrome.tabs.Tab): TabInfo {
 
 export async function listWindowTabs(): Promise<TabInfo[]> {
   const ownPrefix = getOwnExtensionPrefix();
+  const bridgeId = getBridgeTabId();
   let tabs: chrome.tabs.Tab[] = [];
   try {
     const win = await chrome.windows.getLastFocused({ populate: true, windowTypes: ['normal'] });
@@ -37,17 +39,23 @@ export async function listWindowTabs(): Promise<TabInfo[]> {
     tabs = await chrome.tabs.query({});
   }
   return tabs
-    .filter((t) => typeof t.id === 'number' && !(t.url || '').startsWith(ownPrefix))
+    .filter(
+      (t) =>
+        typeof t.id === 'number' &&
+        t.id !== bridgeId &&
+        !(t.url || '').startsWith(ownPrefix)
+    )
     .map(toTabInfo);
 }
 
 export async function getTargetTab(preferredTabId?: number): Promise<TabInfo | null> {
   const ownPrefix = getOwnExtensionPrefix();
+  const bridgeId = getBridgeTabId();
 
   if (typeof preferredTabId === 'number' && preferredTabId > 0) {
     try {
       const tab = await chrome.tabs.get(preferredTabId);
-      if (tab && !(tab.url || '').startsWith(ownPrefix)) {
+      if (tab && tab.id !== bridgeId && !(tab.url || '').startsWith(ownPrefix)) {
         return toTabInfo(tab);
       }
     } catch {
@@ -64,7 +72,12 @@ export async function getTargetTab(preferredTabId?: number): Promise<TabInfo | n
   }
 
   const pickBestFromList = (list: chrome.tabs.Tab[]): chrome.tabs.Tab | undefined => {
-    const nonSelf = list.filter((t) => typeof t.id === 'number' && !(t.url || '').startsWith(ownPrefix));
+    const nonSelf = list.filter(
+      (t) =>
+        typeof t.id === 'number' &&
+        t.id !== bridgeId &&
+        !(t.url || '').startsWith(ownPrefix)
+    );
     const activeNonSelf = nonSelf.find((t) => t.active);
     if (activeNonSelf && !isRestrictedUrl(activeNonSelf.url)) {
       return activeNonSelf;

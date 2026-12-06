@@ -78,12 +78,15 @@ export function OptionsApp() {
           {tab === 'settings' && (
             <SettingsPanel
               settings={agent.settings}
+              webSession={agent.webSession}
               availableModels={agent.availableModels}
               connectionState={agent.connectionState}
               onUpdateSettings={(partial) =>
                 agent.post({ type: 'UPDATE_SETTINGS', settings: partial })
               }
               onSyncModels={(apiKey, baseUrl) => agent.syncModels(apiKey, baseUrl)}
+              onCheckWebSession={() => agent.checkWebSession(true)}
+              onOpenGeminiSignIn={agent.openGeminiSignIn}
               isOptionsPage
             />
           )}

@@ -68,6 +68,15 @@
         "content.js"
       ],
       "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://gemini.google.com/*"
+      ],
+      "js": [
+        "gemini-web-bridge.js"
+      ],
+      "run_at": "document_idle"
     }
   ]
 }

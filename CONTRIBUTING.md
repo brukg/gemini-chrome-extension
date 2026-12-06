@@ -26,7 +26,7 @@ After rebuilding `dist/`, click the refresh icon for **Gemini in Chrome** on `ch
 
 ## Guidelines
 
-1. Keep `dist/content.js` self-contained (IIFE, no runtime module imports) so Chrome injects it reliably on any webpage.
+1. Keep `dist/content.js` and `dist/gemini-web-bridge.js` self-contained (IIFE, no runtime module imports) so Chrome injects them reliably on any webpage.
 2. Preserve `thoughtSignature` and `functionCall.id` verbatim in Gemini conversation turns.
 3. Never expose or persist `input[type="password"]` values in snapshots, tool outputs, or workflow recordings.
 4. Keep safety checks (`src/shared/safety.ts`) strict and covered by unit tests whenever adding new tools.

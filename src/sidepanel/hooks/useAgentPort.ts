@@ -19,6 +19,7 @@ import type {
   ScheduleRunLog,
   ScheduledTask,
   TabInfo,
+  WebSessionStatus,
   WorkflowShortcut,
 } from '../../shared/types';
 
@@ -43,6 +44,7 @@ export function useAgentPort() {
   const [loading, setLoading] = useState(true);
   const [connected, setConnected] = useState(false);
   const [settings, setSettings] = useState<ExtensionSettings>(DEFAULT_SETTINGS);
+  const [webSession, setWebSession] = useState<WebSessionStatus>({ state: 'unknown' });
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [shortcuts, setShortcuts] = useState<WorkflowShortcut[]>([]);
@@ -94,6 +96,7 @@ export function useAgentPort() {
         case 'STATE_SNAPSHOT': {
           const s = event.state;
           setSettings(s.settings);
+          setWebSession(s.webSession);
           setConversations(s.conversations);
           setShortcuts(s.shortcuts);
           setSchedules(s.schedules);
@@ -144,6 +147,10 @@ export function useAgentPort() {
 
         case 'SETTINGS_UPDATED':
           setSettings(event.settings);
+          break;
+
+        case 'WEB_SESSION_UPDATED':
+          setWebSession(event.status);
           break;
 
         case 'ACTIVE_TAB_CHANGED':
@@ -464,17 +471,36 @@ export function useAgentPort() {
     [post]
   );
 
+  const checkWebSession = useCallback(
+    (ensureTab = true) => {
+      post({ type: 'CHECK_WEB_SESSION', ensureTab });
+    },
+    [post]
+  );
+
+  const openGeminiSignIn = useCallback(() => {
+    post({ type: 'OPEN_GEMINI_SIGNIN' });
+  }, [post]);
+
   const newChat = useCallback(() => {
+    if (activeRun) {
+      post({ type: 'ABORT_RUN', runId: activeRun.runId });
+      setActiveRun(null);
+    }
     setActiveConversationId(null);
     setAttachments([]);
     setPendingApproval(null);
     setPendingHandoff(null);
-  }, []);
+    if (settings.authProvider === 'web') {
+      post({ type: 'START_NEW_WEB_CHAT' });
+    }
+  }, [activeRun, post, settings.authProvider]);
 
   return {
     loading,
     connected,
     settings,
+    webSession,
     conversations,
     activeConversation,
     activeConversationId,
@@ -513,6 +539,8 @@ export function useAgentPort() {
     resolveHandoff,
     testConnection,
     syncModels,
+    checkWebSession,
+    openGeminiSignIn,
     newChat,
   };
 }

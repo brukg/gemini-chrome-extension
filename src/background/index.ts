@@ -1,4 +1,4 @@
-import { streamGenerateContent, validateConnection } from '../gemini/client';
+import { validateConnection } from '../gemini/client';
 import {
   COMMAND_IDS,
   CONTEXT_MENU_IDS,
@@ -41,6 +41,13 @@ import type {
 } from '../shared/types';
 import { runAgentTurn } from './agent-loop';
 import { detachAllDebuggers, installCdpListeners } from './cdp';
+import {
+  ensureGeminiWebSession,
+  openGeminiSignInTab,
+  probeExistingWebSession,
+  startNewGeminiWebChat,
+} from './gemini-web';
+import { createStreamProvider } from './provider';
 import { executeScheduledTask, syncSchedulesToAlarms } from './scheduler';
 import {
   captureTabScreenshot,
@@ -103,22 +110,35 @@ async function setQueuedAction(action: QueuedPanelAction | null): Promise<void> 
 }
 
 async function buildStateSnapshot(): Promise<ExtensionStateSnapshot> {
-  const [settings, conversations, shortcuts, schedules, scheduleLogs, activeTab, openTabs, queuedAction] =
-    await Promise.all([
-      getSettings(),
-      listConversations(),
-      listShortcuts(),
-      listSchedules(),
-      listScheduleLogs(),
-      getTargetTab(),
-      listWindowTabs(),
-      getQueuedAction(),
-    ]);
+  const [
+    settings,
+    conversations,
+    shortcuts,
+    schedules,
+    scheduleLogs,
+    activeTab,
+    openTabs,
+    queuedAction,
+  ] = await Promise.all([
+    getSettings(),
+    listConversations(),
+    listShortcuts(),
+    listSchedules(),
+    listScheduleLogs(),
+    getTargetTab(),
+    listWindowTabs(),
+    getQueuedAction(),
+  ]);
 
   currentSettingsCache = settings;
+  const webSession =
+    settings.authProvider === 'web'
+      ? await probeExistingWebSession(settings.geminiWebUrl)
+      : { state: 'unknown' as const };
 
   return {
     settings,
+    webSession,
     conversations,
     shortcuts,
     schedules,
@@ -259,9 +279,13 @@ async function handleSendMessage(msg: Extract<PanelToBackgroundMessage, { type: 
   });
 
   try {
+    const streamProvider = createStreamProvider(effectiveSettings, conversation.id, (status) => {
+      broadcast({ type: 'WEB_SESSION_UPDATED', status });
+    });
+
     const finalConv = await runAgentTurn(
       {
-        streamGenerate: streamGenerateContent,
+        streamGenerate: streamProvider,
         executeTool: (name, args) =>
           executeBrowserTool(name, args, {
             runId,
@@ -371,6 +395,29 @@ async function handlePanelMessage(
     case 'GET_STATE': {
       const state = await buildStateSnapshot();
       port.postMessage({ type: 'STATE_SNAPSHOT', state } satisfies BackgroundToPanelEvent);
+      break;
+    }
+
+    case 'CHECK_WEB_SESSION': {
+      const settings = await getSettings();
+      const status = msg.ensureTab
+        ? await ensureGeminiWebSession(settings.geminiWebUrl)
+        : await probeExistingWebSession(settings.geminiWebUrl);
+      broadcast({ type: 'WEB_SESSION_UPDATED', status });
+      break;
+    }
+
+    case 'OPEN_GEMINI_SIGNIN': {
+      const settings = await getSettings();
+      const status = await openGeminiSignInTab(settings.geminiWebUrl);
+      broadcast({ type: 'WEB_SESSION_UPDATED', status });
+      break;
+    }
+
+    case 'START_NEW_WEB_CHAT': {
+      abortCurrentRun();
+      const settings = await getSettings();
+      await startNewGeminiWebChat(settings.geminiWebUrl);
       break;
     }
 

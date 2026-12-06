@@ -15,7 +15,11 @@ export const STORAGE_KEYS = {
   SCHEDULE_LOGS: 'gemini_chrome_schedule_logs',
 } as const;
 
+export const DEFAULT_GEMINI_WEB_URL = 'https://gemini.google.com/app';
+
 export const DEFAULT_SETTINGS: ExtensionSettings = {
+  authProvider: 'web',
+  geminiWebUrl: DEFAULT_GEMINI_WEB_URL,
   apiKey: '',
   baseUrl: DEFAULT_BASE_URL,
   model: DEFAULT_MODEL_ID,

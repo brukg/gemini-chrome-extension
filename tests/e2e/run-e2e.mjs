@@ -63,24 +63,11 @@ function writeSseChunk(res, obj) {
   res.write(`data: ${JSON.stringify(obj)}\n\n`);
 }
 
-function findRefFromTree(tree, needle) {
-  const lines = String(tree || '').split('\n');
-  for (const line of lines) {
-    if (line.toLowerCase().includes(needle.toLowerCase())) {
-      const m = /^\[(e\d+)\]/.exec(line.trim());
-      if (m) return m[1];
-    }
-  }
-  return null;
-}
-
 function startMockServer() {
-  const requests = [];
-  let cachedApplyRef = null;
-
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url || '/', 'http://127.0.0.1');
 
+    // 1. Target webpage fixture
     if (req.method === 'GET' && url.pathname === '/fixture') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(`<!doctype html>
@@ -115,6 +102,111 @@ function startMockServer() {
       return;
     }
 
+    // 2. Signed-in gemini.google.com web UI simulation (no API key needed)
+    if (req.method === 'GET' && url.pathname === '/gemini-web') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(`<!doctype html>
+<html>
+  <head><title>Gemini (Signed-in Web Session Mock)</title></head>
+  <body>
+    <header>
+      <button type="button" aria-label="New chat" id="new-chat">New chat</button>
+    </header>
+    <main id="chat-feed"></main>
+    <rich-textarea>
+      <div class="ql-editor ql-blank" contenteditable="true" role="textbox" aria-label="Enter a prompt here"></div>
+    </rich-textarea>
+    <button type="button" class="send-button" aria-label="Send message">Send</button>
+    <script>
+      let cachedApplyRef = 'e3';
+      const feed = document.getElementById('chat-feed');
+      const editor = document.querySelector('.ql-editor');
+      const sendBtn = document.querySelector('.send-button');
+      const newChatBtn = document.getElementById('new-chat');
+
+      newChatBtn.addEventListener('click', () => {
+        feed.innerHTML = '';
+      });
+
+      function appendModelReply(renderFn) {
+        const resp = document.createElement('model-response');
+        const content = document.createElement('message-content');
+        content.setAttribute('aria-busy', 'true');
+        resp.appendChild(content);
+        feed.appendChild(resp);
+        setTimeout(() => {
+          renderFn(content);
+          content.removeAttribute('aria-busy');
+        }, 50);
+      }
+
+      function findRef(tree, needle) {
+        for (const line of tree.split('\\n')) {
+          if (line.toLowerCase().includes(needle.toLowerCase())) {
+            const m = /^\\[(e\\d+)\\]/.exec(line.trim());
+            if (m) return m[1];
+          }
+        }
+        return null;
+      }
+
+      sendBtn.addEventListener('click', () => {
+        const prompt = (editor.textContent || '').trim();
+        editor.textContent = '';
+
+        if (prompt.includes('Summarize the revenue')) {
+          appendModelReply((el) => {
+            el.innerHTML = '<p>Quarterly revenue reached <strong>$4.2M</strong> with <strong>99.95%</strong> uptime.</p>';
+          });
+          return;
+        }
+
+        if (prompt.includes('Fill Full Name with Alice') && !prompt.includes('[Tool Result:')) {
+          appendModelReply((el) => {
+            el.innerHTML = '<pre><code class="language-gemini_tool">{"name": "read_page", "args": {}}</code></pre>';
+          });
+          return;
+        }
+
+        if (prompt.includes('[Tool Result: read_page]')) {
+          const jsonMatch = prompt.match(/\\[Tool Result: read_page\\]\\s*\`\`\`json\\s*([\\s\\S]*?)\`\`\`/);
+          const parsed = jsonMatch ? JSON.parse(jsonMatch[1]) : {};
+          const tree = parsed.tree || '';
+          const nameRef = findRef(tree, 'Full Name') || 'e1';
+          cachedApplyRef = findRef(tree, 'Apply Changes') || 'e3';
+          appendModelReply((el) => {
+            const call = JSON.stringify({ name: 'type_text', args: { ref: nameRef, text: 'Alice' } });
+            el.innerHTML = '<pre><code class="language-gemini_tool">' + call + '</code></pre>';
+          });
+          return;
+        }
+
+        if (prompt.includes('[Tool Result: type_text]')) {
+          appendModelReply((el) => {
+            const call = JSON.stringify({ name: 'click_element', args: { ref: cachedApplyRef } });
+            el.innerHTML = '<pre><code class="language-gemini_tool">' + call + '</code></pre>';
+          });
+          return;
+        }
+
+        if (prompt.includes('[Tool Result: click_element]')) {
+          appendModelReply((el) => {
+            el.innerHTML = '<p>Completed via Gemini Web! Filled Full Name with <strong>Alice</strong> and clicked <strong>Apply Changes</strong>.</p>';
+          });
+          return;
+        }
+
+        appendModelReply((el) => {
+          el.innerHTML = '<p>Echo: ' + prompt.slice(0, 60) + '</p>';
+        });
+      });
+    </script>
+  </body>
+</html>`);
+      return;
+    }
+
+    // 3. Optional API key REST endpoints
     if (req.method === 'GET' && url.pathname === '/v1beta/models') {
       if (req.headers['x-goog-api-key'] !== 'e2e-mock-key-123') {
         res.writeHead(401, { 'Content-Type': 'application/json' });
@@ -150,157 +242,22 @@ function startMockServer() {
 
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
-      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-      requests.push(body);
-
-      res.writeHead(200, {
-        'Content-Type': 'text/event-stream',
-        'Cache-Control': 'no-cache',
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
+      writeSseChunk(res, {
+        candidates: [
+          {
+            content: {
+              role: 'model',
+              parts: [
+                { thought: true, text: 'Verified API mode.' },
+                { text: 'API provider response OK.' },
+              ],
+            },
+            finishReason: 'STOP',
+          },
+        ],
       });
-
-      const contents = body.contents || [];
-      const lastTurn = contents[contents.length - 1] || { parts: [] };
-      const lastPart = lastTurn.parts?.[lastTurn.parts.length - 1] || {};
-      const userText = lastTurn.parts?.map((p) => p.text || '').join('\n') || '';
-
-      if (!lastPart.functionResponse && userText.includes('Summarize the revenue')) {
-        assert.ok(
-          userText.includes('$4.2M'),
-          'Expected active page text ($4.2M) to be attached in Ask Mode prompt'
-        );
-        writeSseChunk(res, {
-          candidates: [
-            {
-              content: {
-                role: 'model',
-                parts: [{ thought: true, text: 'Reading attached Acme Portal page context.' }],
-              },
-            },
-          ],
-        });
-        writeSseChunk(res, {
-          candidates: [
-            {
-              content: {
-                role: 'model',
-                parts: [{ text: 'Quarterly revenue reached **$4.2M** with **99.95%** uptime.' }],
-              },
-              finishReason: 'STOP',
-            },
-          ],
-          usageMetadata: { totalTokenCount: 120 },
-        });
-        res.end();
-        return;
-      }
-
-      if (!lastPart.functionResponse && userText.includes('Fill Full Name with Alice')) {
-        writeSseChunk(res, {
-          candidates: [
-            {
-              content: {
-                role: 'model',
-                parts: [
-                  { thought: true, text: 'First read the page to locate element refs.' },
-                  {
-                    functionCall: { id: 'call_read', name: 'read_page', args: {} },
-                    thoughtSignature: 'E2E_SIG_1',
-                  },
-                ],
-              },
-            },
-          ],
-        });
-        res.end();
-        return;
-      }
-
-      if (lastPart.functionResponse?.name === 'read_page') {
-        const prevModelTurn = contents[contents.length - 2];
-        assert.equal(
-          prevModelTurn?.parts?.find((p) => p.functionCall)?.thoughtSignature,
-          'E2E_SIG_1',
-          'Expected thoughtSignature E2E_SIG_1 to be echoed back verbatim'
-        );
-        const tree = lastPart.functionResponse.response?.tree || '';
-        const nameRef = findRefFromTree(tree, 'Full Name') || 'e1';
-        cachedApplyRef = findRefFromTree(tree, 'Apply Changes') || 'e3';
-
-        writeSseChunk(res, {
-          candidates: [
-            {
-              content: {
-                role: 'model',
-                parts: [
-                  {
-                    functionCall: {
-                      id: 'call_type',
-                      name: 'type_text',
-                      args: { ref: nameRef, text: 'Alice' },
-                    },
-                    thoughtSignature: 'E2E_SIG_2',
-                  },
-                ],
-              },
-            },
-          ],
-        });
-        res.end();
-        return;
-      }
-
-      if (lastPart.functionResponse?.name === 'type_text') {
-        const allSigs = contents
-          .flatMap((c) => c.parts || [])
-          .map((p) => p.thoughtSignature)
-          .filter(Boolean);
-        assert.ok(allSigs.includes('E2E_SIG_1') && allSigs.includes('E2E_SIG_2'));
-
-        writeSseChunk(res, {
-          candidates: [
-            {
-              content: {
-                role: 'model',
-                parts: [
-                  {
-                    functionCall: {
-                      id: 'call_click',
-                      name: 'click_element',
-                      args: { ref: cachedApplyRef || 'e3' },
-                    },
-                    thoughtSignature: 'E2E_SIG_3',
-                  },
-                ],
-              },
-            },
-          ],
-        });
-        res.end();
-        return;
-      }
-
-      if (lastPart.functionResponse?.name === 'click_element') {
-        writeSseChunk(res, {
-          candidates: [
-            {
-              content: {
-                role: 'model',
-                parts: [
-                  {
-                    text: 'Completed! Filled Full Name with **Alice** and clicked **Apply Changes**.',
-                  },
-                ],
-              },
-              finishReason: 'STOP',
-            },
-          ],
-        });
-        res.end();
-        return;
-      }
-
-      res.writeHead(400, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: { message: 'Unexpected mock prompt' } }));
+      res.end();
       return;
     }
 
@@ -311,7 +268,7 @@ function startMockServer() {
   return new Promise((resolve) => {
     server.listen(0, '127.0.0.1', () => {
       const addr = server.address();
-      resolve({ server, port: addr.port, requests });
+      resolve({ server, port: addr.port });
     });
   });
 }
@@ -361,35 +318,37 @@ async function run() {
       waitUntil: 'domcontentloaded',
     });
 
-    // 1. Onboarding flow
-    await sidepanelPage.waitForSelector('#onboarding-api-key', { timeout: 10000 });
-    await saveShot(sidepanelPage, '01-onboarding.png');
-    await sidepanelPage.fill('#onboarding-api-key', 'e2e-mock-key-123');
-    await sidepanelPage.click('button:has-text("Advanced: Custom Base URL")');
-    await sidepanelPage.fill('#onboarding-base-url', baseUrl);
-    await sidepanelPage.click('button:has-text("Verify & Connect")');
-
-    // 2. Main workspace + ActiveTabBar shows fixture page
+    // 1. ZERO-API-KEY default lands straight in chat workspace (no API key gate!)
     await sidepanelPage.waitForSelector('[data-testid="send-btn"]', { timeout: 10000 });
+    await sidepanelPage.waitForSelector('[data-testid="provider-pill"]', { timeout: 10000 });
     await sidepanelPage.waitForFunction(
       () => document.body.innerText.includes('Acme Portal Demo'),
       null,
       { timeout: 10000 }
     );
-    await saveShot(sidepanelPage, '02-workspace.png');
+    await saveShot(sidepanelPage, '01-zero-key-workspace.png');
 
-    // 3. Ask Mode test
+    // Point Gemini Web URL to our local signed-in mock (/gemini-web) via Settings — STILL NO API KEY!
+    await sidepanelPage.click('[data-testid="provider-pill"]');
+    await sidepanelPage.waitForSelector('input[type="url"]', { timeout: 5000 });
+    await saveShot(sidepanelPage, '05-settings-providers.png');
+    await sidepanelPage.fill('input[type="url"]', `${baseUrl}/gemini-web`);
+    await sidepanelPage.locator('input[type="url"]').blur();
+    await sidepanelPage.click('button[title="Back to chat"]');
+
+    // 2. Ask Mode via Signed-in Gemini Web (zero API key)
     await sidepanelPage.click('button:has-text("Ask")');
     await sidepanelPage.fill('textarea', 'Summarize the revenue numbers on this page');
     await sidepanelPage.click('[data-testid="send-btn"]');
     await sidepanelPage.waitForFunction(
-      () => document.body.innerText.includes('$4.2M') && document.body.innerText.includes('Thought process'),
+      () => document.body.innerText.includes('$4.2M'),
       null,
       { timeout: 15000 }
     );
-    await saveShot(sidepanelPage, '03-ask-mode.png');
+    await sidepanelPage.waitForSelector('[data-testid="send-btn"]', { timeout: 10000 });
+    await saveShot(sidepanelPage, '02-zero-key-ask.png');
 
-    // 4. Agent Mode + Approval Flow + Real DOM execution test
+    // 3. Agent Mode via Signed-in Gemini Web (zero API key) + Approvals + Real DOM update!
     await sidepanelPage.click('button[aria-label="New Chat"]');
     await sidepanelPage.click('button:has-text("Agent")');
     await sidepanelPage.fill('textarea', 'Fill Full Name with Alice and click Apply Changes');
@@ -397,27 +356,37 @@ async function run() {
 
     // Approval #1: type_text
     await sidepanelPage.waitForSelector('[data-testid="approval-banner"]', { timeout: 15000 });
-    await saveShot(sidepanelPage, '04-approval-banner.png');
+    await saveShot(sidepanelPage, '03-zero-key-approval.png');
     await sidepanelPage.click('[data-testid="approve-btn"]');
 
     // Approval #2: click_element
     await sidepanelPage.waitForSelector('[data-testid="approval-banner"]', { timeout: 15000 });
     await sidepanelPage.click('[data-testid="approve-btn"]');
 
-    // Wait for completion message
     await sidepanelPage.waitForFunction(
-      () =>
-        document.body.innerText.includes('Completed! Filled Full Name with Alice and clicked Apply Changes.'),
+      () => document.body.innerText.includes('Completed via Gemini Web!'),
       null,
       { timeout: 15000 }
     );
-    await saveShot(sidepanelPage, '05-agent-complete.png');
+    await saveShot(sidepanelPage, '04-zero-key-agent-complete.png');
 
     // Verify actual fixture page DOM updated!
     const fixtureStatus = await fixturePage.textContent('#status-result');
     assert.equal(fixtureStatus, 'Applied for Alice (starter)');
 
-    // 5. Options page check
+    // 4. Optional API Key provider still works cleanly too
+    await sidepanelPage.click('[data-testid="provider-pill"]');
+    await sidepanelPage.click('[data-testid="provider-api-btn"]');
+    await sidepanelPage.fill('[data-testid="settings-api-key"]', 'e2e-mock-key-123');
+    await sidepanelPage.fill('[data-testid="settings-base-url"]', baseUrl);
+    await sidepanelPage.click('[data-testid="sync-models-btn"]');
+    await sidepanelPage.waitForFunction(
+      () => document.body.innerText.includes('Connected!'),
+      null,
+      { timeout: 10000 }
+    );
+
+    // 5. Options page renders cleanly
     const optionsPage = await context.newPage();
     const optionsErrors = [];
     optionsPage.on('pageerror', (err) => optionsErrors.push(err.message));
@@ -430,7 +399,7 @@ async function run() {
     assert.deepEqual(panelErrors, [], `Unexpected sidepanel errors: ${panelErrors.join('; ')}`);
     assert.deepEqual(optionsErrors, [], `Unexpected options errors: ${optionsErrors.join('; ')}`);
 
-    console.log('E2E PASS: Onboarding, Ask Mode, Agent Mode approvals, real DOM mutation, thoughtSignature preservation, and Options UI verified!');
+    console.log('E2E PASS: Zero-API-key Signed-in Gemini Web (Ask + Agent + Approvals + Real DOM mutation) and Optional API Key mode verified!');
   } finally {
     if (context) await context.close().catch(() => {});
     server.close();

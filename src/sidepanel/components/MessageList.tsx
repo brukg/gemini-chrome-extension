@@ -1,7 +1,23 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { BrainCircuit, Check, ChevronDown, ChevronRight, Copy, Loader2, Sparkles } from 'lucide-react';
+import {
+  BrainCircuit,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Download,
+  LayoutTemplate,
+  Loader2,
+  Pencil,
+  RotateCcw,
+  Sparkles,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
 import { renderMarkdownToSafeHtml } from '../../shared/markdown';
 import type { ActiveRunInfo, AgentMode, Conversation, TabInfo, UIMessage, WorkflowShortcut } from '../../shared/types';
+import { isYouTubeWatchUrl, parseTimestampToSeconds } from '../../shared/youtube';
+import { CanvasPreviewModal } from './CanvasPreviewModal';
 import { GeminiBadgeLogo } from './GeminiLogo';
 import { ToolStepCard } from './ToolStepCard';
 
@@ -11,6 +27,9 @@ interface MessageListProps {
   activeTab: TabInfo | null;
   shortcuts: WorkflowShortcut[];
   onQuickPrompt: (prompt: string, mode?: AgentMode) => void;
+  onRegenerate: () => void;
+  onEditPrompt: (text: string) => void;
+  onSeekYouTube: (seconds: number) => void;
 }
 
 function ThoughtSection({ thought, streaming }: { thought: string; streaming: boolean }) {
@@ -38,17 +57,61 @@ function ThoughtSection({ thought, streaming }: { thought: string; streaming: bo
   );
 }
 
+function enhanceYouTubeTimestamps(html: string, isYouTube: boolean): string {
+  if (!isYouTube) return html;
+  return html.replace(/\[(\d{1,2}:\d{2}(?::\d{2})?)\]/g, (_m, ts: string) => {
+    const sec = parseTimestampToSeconds(ts);
+    if (sec === null) return `[${ts}]`;
+    return `<button type="button" data-yt-seek="${sec}" class="inline-flex items-center px-1.5 py-0.2 mx-0.5 rounded bg-blue-50 dark:bg-blue-950 text-blue-600 dark:text-blue-300 font-mono text-[11px] hover:underline cursor-pointer">${ts}</button>`;
+  });
+}
+
+function findPreviewableCodeBlock(markdown: string): { code: string; language: string } | null {
+  const regex = /```(html|htm|svg|markdown|md)\s*\n([\s\S]*?)```/i;
+  const match = regex.exec(markdown);
+  if (!match) return null;
+  return { language: match[1].toLowerCase(), code: match[2] };
+}
+
 function MessageBubble({
   message,
+  isLastModel,
   isStreaming,
+  isYouTube,
+  onRegenerate,
+  onEditPrompt,
+  onSeekYouTube,
+  onOpenCanvas,
 }: {
   message: UIMessage;
+  isLastModel: boolean;
   isStreaming: boolean;
+  isYouTube: boolean;
+  onRegenerate: () => void;
+  onEditPrompt: (text: string) => void;
+  onSeekYouTube: (seconds: number) => void;
+  onOpenCanvas: (payload: { code: string; language: string }) => void;
 }) {
   const [copiedMsg, setCopiedMsg] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      if (speaking && typeof speechSynthesis !== 'undefined') {
+        speechSynthesis.cancel();
+      }
+    };
+  }, [speaking]);
 
   const handleMarkdownClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement | null;
+    const seekBtn = target?.closest<HTMLButtonElement>('button[data-yt-seek]');
+    if (seekBtn) {
+      const sec = Number(seekBtn.getAttribute('data-yt-seek'));
+      if (Number.isFinite(sec)) onSeekYouTube(sec);
+      return;
+    }
+
     const copyBtn = target?.closest<HTMLButtonElement>('button[data-code-copy]');
     if (!copyBtn) return;
     const encoded = copyBtn.getAttribute('data-code-copy') || '';
@@ -64,8 +127,8 @@ function MessageBubble({
 
   if (message.role === 'user') {
     return (
-      <div className="flex justify-end">
-        <div className="max-w-[88%] rounded-2xl rounded-br-xs px-3.5 py-2.5 bg-blue-600 text-white text-xs sm:text-sm shadow-xs space-y-2">
+      <div className="flex justify-end group">
+        <div className="max-w-[88%] rounded-2xl rounded-br-xs px-3.5 py-2.5 bg-blue-600 text-white text-xs sm:text-sm shadow-xs space-y-2 relative">
           {message.attachments && message.attachments.length > 0 && (
             <div className="flex flex-wrap gap-1.5">
               {message.attachments.map((att) =>
@@ -77,10 +140,7 @@ function MessageBubble({
                     className="max-h-24 rounded-lg border border-white/25 object-cover"
                   />
                 ) : (
-                  <span
-                    key={att.id}
-                    className="text-[10px] px-2 py-0.5 rounded bg-white/15 text-white"
-                  >
+                  <span key={att.id} className="text-[10px] px-2 py-0.5 rounded bg-white/15 text-white">
                     {att.name}
                   </span>
                 )
@@ -88,21 +148,43 @@ function MessageBubble({
             </div>
           )}
           <div className="whitespace-pre-wrap break-words">{message.text}</div>
+          <button
+            type="button"
+            onClick={() => onEditPrompt(message.text)}
+            title="Edit & reuse prompt"
+            className="opacity-0 group-hover:opacity-100 transition absolute -left-7 top-1.5 p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+          >
+            <Pencil className="w-3.5 h-3.5" />
+          </button>
         </div>
       </div>
     );
   }
 
-  const safeHtml = renderMarkdownToSafeHtml(message.text);
+  const rawHtml = renderMarkdownToSafeHtml(message.text);
+  const safeHtml = enhanceYouTubeTimestamps(rawHtml, isYouTube);
+  const previewBlock = !isStreaming ? findPreviewableCodeBlock(message.text) : null;
+
+  const toggleSpeak = () => {
+    if (typeof speechSynthesis === 'undefined') return;
+    if (speaking) {
+      speechSynthesis.cancel();
+      setSpeaking(false);
+      return;
+    }
+    speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(message.text);
+    utter.onend = () => setSpeaking(false);
+    utter.onerror = () => setSpeaking(false);
+    setSpeaking(true);
+    speechSynthesis.speak(utter);
+  };
 
   return (
     <div className="flex justify-start">
       <div className="w-full rounded-2xl rounded-bl-xs px-3.5 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs space-y-2">
         {message.thought && (
-          <ThoughtSection
-            thought={message.thought}
-            streaming={isStreaming && !message.text}
-          />
+          <ThoughtSection thought={message.thought} streaming={isStreaming && !message.text} />
         )}
 
         {message.toolSteps && message.toolSteps.length > 0 && (
@@ -126,6 +208,28 @@ function MessageBubble({
           </div>
         ) : null}
 
+        {message.generatedImages && message.generatedImages.length > 0 && (
+          <div className="grid grid-cols-1 gap-2 pt-1">
+            {message.generatedImages.map((img, i) => (
+              <div
+                key={`${img.url}-${i}`}
+                className="relative rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800"
+              >
+                <img src={img.url} alt={img.alt || 'Generated image'} className="w-full h-auto object-contain" />
+                <a
+                  href={img.url}
+                  download={`gemini-image-${i + 1}.png`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="absolute right-2 bottom-2 inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-900/80 text-white text-[10px] font-semibold hover:bg-slate-900"
+                >
+                  <Download className="w-3 h-3" /> Save
+                </a>
+              </div>
+            ))}
+          </div>
+        )}
+
         {message.stopped && (
           <div className="text-[11px] text-amber-600 dark:text-amber-400 italic">
             Stopped by user.
@@ -139,19 +243,55 @@ function MessageBubble({
         )}
 
         {message.text && !isStreaming && (
-          <div className="flex items-center justify-end pt-1">
-            <button
-              type="button"
-              onClick={() => {
-                void navigator.clipboard.writeText(message.text);
-                setCopiedMsg(true);
-                setTimeout(() => setCopiedMsg(false), 1500);
-              }}
-              className="inline-flex items-center gap-1 text-[10px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
-            >
-              {copiedMsg ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
-              {copiedMsg ? 'Copied' : 'Copy'}
-            </button>
+          <div className="flex items-center justify-between pt-1 gap-2">
+            <div>
+              {previewBlock && (
+                <button
+                  type="button"
+                  onClick={() => onOpenCanvas(previewBlock)}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-300 text-[10.5px] font-semibold hover:bg-indigo-100 cursor-pointer"
+                >
+                  <LayoutTemplate className="w-3 h-3" /> Preview in Canvas
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              {typeof speechSynthesis !== 'undefined' && (
+                <button
+                  type="button"
+                  onClick={toggleSpeak}
+                  title={speaking ? 'Stop reading' : 'Read aloud'}
+                  className="inline-flex items-center gap-1 text-[10px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                >
+                  {speaking ? <VolumeX className="w-3 h-3 text-blue-500" /> : <Volume2 className="w-3 h-3" />}
+                </button>
+              )}
+
+              {isLastModel && (
+                <button
+                  type="button"
+                  onClick={onRegenerate}
+                  title="Regenerate response"
+                  className="inline-flex items-center gap-1 text-[10px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" /> Retry
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard.writeText(message.text);
+                  setCopiedMsg(true);
+                  setTimeout(() => setCopiedMsg(false), 1500);
+                }}
+                className="inline-flex items-center gap-1 text-[10px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+              >
+                {copiedMsg ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+                {copiedMsg ? 'Copied' : 'Copy'}
+              </button>
+            </div>
           </div>
         )}
       </div>
@@ -165,13 +305,24 @@ export function MessageList({
   activeTab,
   shortcuts,
   onQuickPrompt,
+  onRegenerate,
+  onEditPrompt,
+  onSeekYouTube,
 }: MessageListProps) {
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const [canvasPayload, setCanvasPayload] = useState<{ code: string; language: string } | null>(
+    null
+  );
   const messages = conversation?.uiMessages ?? [];
+  const isYouTube = isYouTubeWatchUrl(activeTab?.url);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [messages.length, messages[messages.length - 1]?.text, messages[messages.length - 1]?.toolSteps?.length]);
+  }, [
+    messages.length,
+    messages[messages.length - 1]?.text,
+    messages[messages.length - 1]?.toolSteps?.length,
+  ]);
 
   if (messages.length === 0) {
     const pinned = shortcuts.filter((s) => s.pinned).slice(0, 4);
@@ -183,8 +334,8 @@ export function MessageList({
         </h2>
         <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-xs">
           {activeTab && !activeTab.restricted
-            ? `Ready on "${activeTab.title.slice(0, 42)}". Ask a question or let Agent take actions.`
-            : 'Ask anything, attach screenshots, or navigate to a webpage to automate tasks.'}
+            ? `Ready on "${activeTab.title.slice(0, 42)}". Use + to add files, tools, or page context.`
+            : 'Ask anything, use + to upload files or enable Canvas/Deep Research, or open any webpage.'}
         </p>
 
         <div className="mt-5 w-full max-w-xs space-y-2">
@@ -212,13 +363,35 @@ export function MessageList({
   }
 
   return (
-    <div className="flex-1 overflow-y-auto p-3 space-y-3">
-      {messages.map((msg, idx) => {
-        const isLast = idx === messages.length - 1;
-        const isStreaming = Boolean(activeRun && isLast && msg.role === 'model');
-        return <MessageBubble key={msg.id} message={msg} isStreaming={isStreaming} />;
-      })}
-      <div ref={bottomRef} />
-    </div>
+    <>
+      <div className="flex-1 overflow-y-auto p-3 space-y-3">
+        {messages.map((msg, idx) => {
+          const isLast = idx === messages.length - 1;
+          const isStreaming = Boolean(activeRun && isLast && msg.role === 'model');
+          return (
+            <MessageBubble
+              key={msg.id}
+              message={msg}
+              isLastModel={isLast && msg.role === 'model'}
+              isStreaming={isStreaming}
+              isYouTube={isYouTube}
+              onRegenerate={onRegenerate}
+              onEditPrompt={onEditPrompt}
+              onSeekYouTube={onSeekYouTube}
+              onOpenCanvas={setCanvasPayload}
+            />
+          );
+        })}
+        <div ref={bottomRef} />
+      </div>
+
+      {canvasPayload && (
+        <CanvasPreviewModal
+          code={canvasPayload.code}
+          language={canvasPayload.language}
+          onClose={() => setCanvasPayload(null)}
+        />
+      )}
+    </>
   );
 }

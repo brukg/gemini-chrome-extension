@@ -12,6 +12,7 @@ import {
   RefreshCw,
   Trash2,
 } from 'lucide-react';
+import { createId } from '../../shared/messaging';
 import { DEFAULT_BASE_URL } from '../../shared/models';
 import type {
   AgentMode,
@@ -56,6 +57,7 @@ export function SettingsPanel({
   const [showKey, setShowKey] = useState(false);
   const [customModelId, setCustomModelId] = useState('');
   const [blockedDomainDraft, setBlockedDomainDraft] = useState('');
+  const [memoryDraft, setMemoryDraft] = useState('');
 
   useEffect(() => {
     setApiKeyDraft(settings.apiKey);
@@ -433,6 +435,21 @@ export function SettingsPanel({
         <label className="flex items-start gap-2 cursor-pointer">
           <input
             type="checkbox"
+            checked={settings.floatingSelectionToolbar}
+            onChange={(e) => onUpdateSettings({ floatingSelectionToolbar: e.target.checked })}
+            className="mt-0.5 rounded border-slate-300"
+          />
+          <span>
+            <span className="font-medium block">Floating Selection Toolbar on webpages</span>
+            <span className="text-[11px] text-slate-400">
+              Show quick Ask, Explain, Summarize, Translate &amp; Rewrite pills when highlighting text.
+            </span>
+          </span>
+        </label>
+
+        <label className="flex items-start gap-2 cursor-pointer">
+          <input
+            type="checkbox"
             checked={settings.enableCdp}
             onChange={(e) => onUpdateSettings({ enableCdp: e.target.checked })}
             className="mt-0.5 rounded border-slate-300"
@@ -514,6 +531,67 @@ export function SettingsPanel({
                     <Trash2 className="w-3 h-3" />
                   </button>
                 </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Persistent Memory */}
+      <section className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2.5">
+        <div>
+          <h3 className="font-semibold text-slate-800 dark:text-slate-100">Persistent Memory</h3>
+          <p className="text-[11px] text-slate-400">
+            Facts Gemini always remembers across tabs and new chats.
+          </p>
+        </div>
+
+        <div className="flex gap-1.5">
+          <input
+            type="text"
+            value={memoryDraft}
+            onChange={(e) => setMemoryDraft(e.target.value)}
+            placeholder="e.g. I prefer TypeScript & concise bullet answers"
+            className="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
+          />
+          <button
+            type="button"
+            onClick={() => {
+              const txt = memoryDraft.trim();
+              if (!txt) return;
+              onUpdateSettings({
+                memories: [
+                  ...settings.memories,
+                  { id: createId('mem'), text: txt, createdAt: Date.now() },
+                ],
+              });
+              setMemoryDraft('');
+            }}
+            className="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold cursor-pointer"
+          >
+            Add
+          </button>
+        </div>
+
+        {settings.memories.length > 0 && (
+          <div className="space-y-1">
+            {settings.memories.map((mem) => (
+              <div
+                key={mem.id}
+                className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-950"
+              >
+                <span className="text-[11px] text-slate-700 dark:text-slate-200">{mem.text}</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateSettings({
+                      memories: settings.memories.filter((m) => m.id !== mem.id),
+                    })
+                  }
+                  className="text-slate-400 hover:text-red-500 shrink-0 cursor-pointer"
+                >
+                  <Trash2 className="w-3 h-3" />
+                </button>
               </div>
             ))}
           </div>

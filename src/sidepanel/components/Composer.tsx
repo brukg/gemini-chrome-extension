@@ -1,16 +1,72 @@
-import React, { useRef, useState } from 'react';
-import { ArrowUp, Circle, Paperclip, Shield, Square, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  ArrowUp,
+  Circle,
+  FileCode2,
+  Mic,
+  MicOff,
+  Plus,
+  Shield,
+  Square,
+  Terminal,
+  TextSelect,
+  X,
+  Youtube,
+} from 'lucide-react';
+import {
+  ACCEPTED_FILE_EXTENSIONS,
+  formatBytes,
+  isBinaryGeminiMime,
+  isTextFile,
+} from '../../shared/attachments';
 import { createId } from '../../shared/messaging';
 import type {
   ActiveRunInfo,
   Attachment,
+  AuthProvider,
   PermissionMode,
   RecordedStep,
   TabInfo,
+  WebToolMode,
   WorkflowShortcut,
 } from '../../shared/types';
+import { PlusMenu } from './PlusMenu';
+
+interface SpeechRecognitionAlternativeLike {
+  transcript: string;
+}
+
+interface SpeechRecognitionResultLike {
+  isFinal: boolean;
+  [index: number]: SpeechRecognitionAlternativeLike;
+}
+
+interface SpeechRecognitionEventLike {
+  resultIndex: number;
+  results: ArrayLike<SpeechRecognitionResultLike>;
+}
+
+interface SpeechRecognitionInstanceLike {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+  start(): void;
+  stop(): void;
+}
+
+const TOOL_BADGE_LABELS: Record<WebToolMode, string> = {
+  deep_research: 'Deep Research',
+  canvas: 'Canvas',
+  create_image: 'Create Image',
+  guided_learning: 'Guided Learning',
+};
 
 interface ComposerProps {
+  authProvider: AuthProvider;
+  activeTab: TabInfo | null;
   text: string;
   onTextChange: (val: string) => void;
   attachments: Attachment[];
@@ -20,6 +76,8 @@ interface ComposerProps {
   openTabs: TabInfo[];
   onAttachTab: (tabId: number) => void;
   onRemoveAttachedTab: (tabId: number) => void;
+  activeTools: WebToolMode[];
+  onToggleToolMode: (mode: WebToolMode) => void;
   permissionMode: PermissionMode;
   onPermissionModeChange: (mode: PermissionMode) => void;
   shortcuts: WorkflowShortcut[];
@@ -27,11 +85,21 @@ interface ComposerProps {
   recording: { active: boolean; steps: RecordedStep[] };
   onStartRecording: () => void;
   onStopRecording: () => void;
+  onOpenDrivePicker: () => void;
+  onAttachCurrentPage: () => void;
+  onAttachSelection: () => void;
+  onCaptureScreenshot: () => void;
+  onCaptureAnnotatedScreenshot: () => void;
+  onStartRegionSnip: () => void;
+  onAttachConsoleLogs: () => void;
+  onAttachYouTubeTranscript: () => void;
   onSend: () => void;
   onAbort: () => void;
 }
 
 export function Composer({
+  authProvider,
+  activeTab,
   text,
   onTextChange,
   attachments,
@@ -41,6 +109,8 @@ export function Composer({
   openTabs,
   onAttachTab,
   onRemoveAttachedTab,
+  activeTools,
+  onToggleToolMode,
   permissionMode,
   onPermissionModeChange,
   shortcuts,
@@ -48,12 +118,50 @@ export function Composer({
   recording,
   onStartRecording,
   onStopRecording,
+  onOpenDrivePicker,
+  onAttachCurrentPage,
+  onAttachSelection,
+  onCaptureScreenshot,
+  onCaptureAnnotatedScreenshot,
+  onStartRegionSnip,
+  onAttachConsoleLogs,
+  onAttachYouTubeTranscript,
   onSend,
   onAbort,
 }: ComposerProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const plusContainerRef = useRef<HTMLDivElement | null>(null);
+  const recognitionRef = useRef<SpeechRecognitionInstanceLike | null>(null);
+
   const [slashIndex, setSlashIndex] = useState(0);
+  const [plusOpen, setPlusOpen] = useState(false);
+  const [listening, setListening] = useState(false);
+
+  const SpeechRecCtor =
+    typeof window !== 'undefined'
+      ? ((window as unknown as Record<string, unknown>).SpeechRecognition ||
+          (window as unknown as Record<string, unknown>).webkitSpeechRecognition) as
+          | (new () => SpeechRecognitionInstanceLike)
+          | undefined
+      : undefined;
+
+  useEffect(() => {
+    if (!plusOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (plusContainerRef.current && !plusContainerRef.current.contains(e.target as Node)) {
+        setPlusOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [plusOpen]);
+
+  useEffect(() => {
+    return () => {
+      recognitionRef.current?.stop();
+    };
+  }, []);
 
   const slashMatch = /(?:^|\s)\/([a-z0-9-_]*)$/i.exec(text);
   const slashQuery = slashMatch ? slashMatch[1].toLowerCase() : null;
@@ -80,23 +188,106 @@ export function Composer({
           .slice(0, 5)
       : [];
 
-  const readImageFile = (file: File) => {
-    if (!file.type.startsWith('image/')) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const dataUrl = String(reader.result || '');
-      const commaIdx = dataUrl.indexOf(',');
-      if (commaIdx === -1) return;
-      onAddAttachment({
-        id: createId('img'),
-        kind: 'image',
-        name: file.name || 'image.png',
-        mimeType: file.type,
-        data: dataUrl.slice(commaIdx + 1),
-        previewDataUrl: dataUrl,
-      });
-    };
-    reader.readAsDataURL(file);
+  const handleSelectedFile = (file: File) => {
+    if (file.type.startsWith('image/') || isBinaryGeminiMime(file.type)) {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const dataUrl = String(reader.result || '');
+        const commaIdx = dataUrl.indexOf(',');
+        if (commaIdx === -1) return;
+        const isImg = file.type.startsWith('image/');
+        onAddAttachment({
+          id: createId('file'),
+          kind: isImg ? 'image' : 'file',
+          name: file.name || 'file',
+          mimeType: file.type || 'application/octet-stream',
+          data: dataUrl.slice(commaIdx + 1),
+          previewDataUrl: isImg ? dataUrl : undefined,
+          sizeBytes: file.size,
+          meta: formatBytes(file.size),
+        });
+      };
+      reader.readAsDataURL(file);
+      return;
+    }
+
+    if (isTextFile(file.name, file.type) || file.size <= 512_000) {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const content = String(reader.result || '');
+        onAddAttachment({
+          id: createId('txt'),
+          kind: 'file',
+          name: file.name || 'document.txt',
+          mimeType: file.type || 'text/plain',
+          textContent: content,
+          sizeBytes: file.size,
+          meta: formatBytes(file.size) || `${content.length} chars`,
+        });
+      };
+      reader.readAsText(file);
+    }
+  };
+
+  const handlePasteFromClipboard = async () => {
+    try {
+      if (navigator.clipboard?.read) {
+        const items = await navigator.clipboard.read();
+        for (const item of items) {
+          const imgType = item.types.find((t) => t.startsWith('image/'));
+          if (imgType) {
+            const blob = await item.getType(imgType);
+            handleSelectedFile(new File([blob], 'clipboard-image.png', { type: imgType }));
+            return;
+          }
+        }
+      }
+      if (navigator.clipboard?.readText) {
+        const clipText = (await navigator.clipboard.readText()).trim();
+        if (clipText) {
+          onTextChange(text ? `${text}\n${clipText}` : clipText);
+          textareaRef.current?.focus();
+        }
+      }
+    } catch {
+      textareaRef.current?.focus();
+    }
+  };
+
+  const toggleVoiceInput = () => {
+    if (!SpeechRecCtor) return;
+    if (listening) {
+      recognitionRef.current?.stop();
+      setListening(false);
+      return;
+    }
+    try {
+      const rec = new SpeechRecCtor();
+      rec.continuous = true;
+      rec.interimResults = false;
+      rec.lang = navigator.language || 'en-US';
+      const baseText = text;
+      let spoken = '';
+
+      rec.onresult = (event) => {
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          if (event.results[i].isFinal) {
+            spoken += (spoken ? ' ' : '') + event.results[i][0].transcript.trim();
+          }
+        }
+        if (spoken) {
+          onTextChange(baseText ? `${baseText} ${spoken}` : spoken);
+        }
+      };
+      rec.onerror = () => setListening(false);
+      rec.onend = () => setListening(false);
+
+      recognitionRef.current = rec;
+      rec.start();
+      setListening(true);
+    } catch {
+      setListening(false);
+    }
   };
 
   const applyShortcut = (shortcut: WorkflowShortcut) => {
@@ -131,6 +322,13 @@ export function Composer({
       e.preventDefault();
       if (!activeRun) onSend();
     }
+  };
+
+  const renderAttachmentIcon = (att: Attachment) => {
+    if (att.kind === 'youtube') return <Youtube className="w-3.5 h-3.5 text-red-500 shrink-0" />;
+    if (att.kind === 'console') return <Terminal className="w-3.5 h-3.5 text-rose-500 shrink-0" />;
+    if (att.kind === 'selection') return <TextSelect className="w-3.5 h-3.5 text-indigo-500 shrink-0" />;
+    return <FileCode2 className="w-3.5 h-3.5 text-blue-500 shrink-0" />;
   };
 
   return (
@@ -172,17 +370,40 @@ export function Composer({
         </div>
       )}
 
-      {(attachments.length > 0 || attachedTabIds.length > 0) && (
+      {(attachments.length > 0 || attachedTabIds.length > 0 || activeTools.length > 0) && (
         <div className="flex flex-wrap gap-1.5 mb-2">
+          {activeTools.map((toolMode) => (
+            <span
+              key={toolMode}
+              data-testid={`active-tool-chip-${toolMode}`}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-950/80 border border-indigo-300 dark:border-indigo-700 text-indigo-700 dark:text-indigo-200 text-[10.5px] font-semibold"
+            >
+              {TOOL_BADGE_LABELS[toolMode]}
+              <button
+                type="button"
+                onClick={() => onToggleToolMode(toolMode)}
+                aria-label={`Disable ${TOOL_BADGE_LABELS[toolMode]}`}
+                className="hover:text-red-500 cursor-pointer"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </span>
+          ))}
+
           {attachments.map((att) => (
             <div
               key={att.id}
               className="relative group inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px]"
             >
-              {att.previewDataUrl && (
+              {att.previewDataUrl ? (
                 <img src={att.previewDataUrl} alt="" className="w-5 h-5 rounded object-cover" />
+              ) : (
+                renderAttachmentIcon(att)
               )}
-              <span className="max-w-[110px] truncate">{att.name}</span>
+              <span className="max-w-[125px] truncate">{att.name}</span>
+              {att.meta && (
+                <span className="text-[9.5px] text-slate-400 shrink-0">{att.meta}</span>
+              )}
               <button
                 type="button"
                 onClick={() => onRemoveAttachment(att.id)}
@@ -193,6 +414,7 @@ export function Composer({
               </button>
             </div>
           ))}
+
           {attachedTabIds.map((tid) => {
             const tab = openTabs.find((t) => t.id === tid);
             if (!tab) return null;
@@ -221,8 +443,7 @@ export function Composer({
         onDragOver={(e) => e.preventDefault()}
         onDrop={(e) => {
           e.preventDefault();
-          const files = Array.from(e.dataTransfer.files);
-          files.forEach(readImageFile);
+          Array.from(e.dataTransfer.files).forEach(handleSelectedFile);
         }}
       >
         <textarea
@@ -236,11 +457,11 @@ export function Composer({
             for (const item of items) {
               if (item.type.startsWith('image/')) {
                 const file = item.getAsFile();
-                if (file) readImageFile(file);
+                if (file) handleSelectedFile(file);
               }
             }
           }}
-          placeholder="Ask about this page, type / for shortcuts, @ for tabs..."
+          placeholder="Ask Gemini, type / for shortcuts, @ for tabs..."
           className="w-full px-3 pt-2.5 pb-1 text-xs sm:text-sm bg-transparent resize-none focus:outline-none text-slate-900 dark:text-slate-100 placeholder:text-slate-400"
         />
 
@@ -248,24 +469,57 @@ export function Composer({
           <div className="flex items-center gap-1">
             <input
               ref={fileInputRef}
+              data-testid="file-upload-input"
               type="file"
-              accept="image/*"
+              accept={ACCEPTED_FILE_EXTENSIONS.join(',')}
               multiple
               className="hidden"
               onChange={(e) => {
-                Array.from(e.target.files ?? []).forEach(readImageFile);
+                Array.from(e.target.files ?? []).forEach(handleSelectedFile);
                 e.target.value = '';
               }}
             />
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              title="Attach image"
-              aria-label="Attach image"
-              className="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer"
-            >
-              <Paperclip className="w-3.5 h-3.5" />
-            </button>
+
+            <div ref={plusContainerRef} className="relative">
+              <button
+                type="button"
+                data-testid="plus-menu-btn"
+                onClick={() => setPlusOpen((v) => !v)}
+                title="Add files, browser context, or Gemini tools"
+                aria-label="Add files, context, or tools"
+                className={`w-7 h-7 rounded-full inline-flex items-center justify-center border transition cursor-pointer ${
+                  plusOpen
+                    ? 'bg-blue-600 border-blue-600 text-white'
+                    : 'bg-white dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+                }`}
+              >
+                <Plus className={`w-4 h-4 transition-transform ${plusOpen ? 'rotate-45' : ''}`} />
+              </button>
+
+              {plusOpen && (
+                <PlusMenu
+                  authProvider={authProvider}
+                  activeTab={activeTab}
+                  activeTools={activeTools}
+                  onClose={() => setPlusOpen(false)}
+                  onUploadFiles={() => fileInputRef.current?.click()}
+                  onPasteClipboard={() => void handlePasteFromClipboard()}
+                  onOpenDrivePicker={onOpenDrivePicker}
+                  onAttachCurrentPage={onAttachCurrentPage}
+                  onAttachSelection={onAttachSelection}
+                  onCaptureScreenshot={onCaptureScreenshot}
+                  onCaptureAnnotatedScreenshot={onCaptureAnnotatedScreenshot}
+                  onStartRegionSnip={onStartRegionSnip}
+                  onAttachConsoleLogs={onAttachConsoleLogs}
+                  onAttachYouTubeTranscript={onAttachYouTubeTranscript}
+                  onInsertTabMention={() => {
+                    onTextChange(text ? `${text} @` : '@');
+                    textareaRef.current?.focus();
+                  }}
+                  onToggleToolMode={onToggleToolMode}
+                />
+              )}
+            </div>
 
             <button
               type="button"
@@ -281,7 +535,7 @@ export function Composer({
               {recording.active ? `Stop (${recording.steps.length})` : 'Record'}
             </button>
 
-            <div className="inline-flex items-center gap-1 text-[10px] text-slate-500 dark:text-slate-400 pl-1">
+            <div className="inline-flex items-center gap-1 text-[10px] text-slate-500 dark:text-slate-400 pl-0.5">
               <Shield className="w-3 h-3 text-slate-400" />
               <select
                 aria-label="Action permission mode"
@@ -296,28 +550,46 @@ export function Composer({
             </div>
           </div>
 
-          {activeRun ? (
-            <button
-              type="button"
-              data-testid="stop-run-btn"
-              onClick={onAbort}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-red-600 hover:bg-red-700 text-white cursor-pointer"
-            >
-              <Square className="w-3 h-3 fill-current" />
-              Stop
-            </button>
-          ) : (
-            <button
-              type="button"
-              data-testid="send-btn"
-              onClick={onSend}
-              disabled={!text.trim() && attachments.length === 0}
-              aria-label="Send message"
-              className="p-1.5 rounded-lg text-white gemini-gradient hover:opacity-95 disabled:opacity-40 transition cursor-pointer"
-            >
-              <ArrowUp className="w-4 h-4" />
-            </button>
-          )}
+          <div className="flex items-center gap-1">
+            {SpeechRecCtor && !activeRun && (
+              <button
+                type="button"
+                onClick={toggleVoiceInput}
+                title={listening ? 'Stop voice dictation' : 'Voice input'}
+                aria-label={listening ? 'Stop voice dictation' : 'Voice input'}
+                className={`p-1.5 rounded-lg transition cursor-pointer ${
+                  listening
+                    ? 'bg-red-100 dark:bg-red-950 text-red-600 animate-pulse'
+                    : 'text-slate-500 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                }`}
+              >
+                {listening ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+              </button>
+            )}
+
+            {activeRun ? (
+              <button
+                type="button"
+                data-testid="stop-run-btn"
+                onClick={onAbort}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-red-600 hover:bg-red-700 text-white cursor-pointer"
+              >
+                <Square className="w-3 h-3 fill-current" />
+                Stop
+              </button>
+            ) : (
+              <button
+                type="button"
+                data-testid="send-btn"
+                onClick={onSend}
+                disabled={!text.trim() && attachments.length === 0}
+                aria-label="Send message"
+                className="p-1.5 rounded-lg text-white gemini-gradient hover:opacity-95 disabled:opacity-40 transition cursor-pointer"
+              >
+                <ArrowUp className="w-4 h-4" />
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </div>

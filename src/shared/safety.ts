@@ -24,6 +24,7 @@ const READ_ONLY_TOOLS = new Set([
   'find_in_page',
   'get_console_logs',
   'get_accessibility_tree',
+  'get_youtube_transcript',
   'list_tabs',
   'wait',
   'request_human_help',

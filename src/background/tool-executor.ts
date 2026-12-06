@@ -339,6 +339,11 @@ export async function executeBrowserTool(
         };
       }
 
+      case 'get_youtube_transcript': {
+        const res = await sendToContent(tab.id, { type: 'GET_YOUTUBE_TRANSCRIPT' });
+        return { ok: true, risk: 'read', data: res };
+      }
+
       case 'click_element': {
         const inspected = await sendToContent<InspectedElement>(tab.id, {
           type: 'INSPECT_TARGET',

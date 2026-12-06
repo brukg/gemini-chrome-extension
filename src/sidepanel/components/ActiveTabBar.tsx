@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { Camera, Crop, FileText, FolderKanban, Globe, Layers, Lock } from 'lucide-react';
+import { Camera, Crop, FileText, FolderKanban, Globe, Layers, Lock, Youtube } from 'lucide-react';
 import { extractHostname } from '../../shared/safety';
 import type { TabInfo } from '../../shared/types';
+import { isYouTubeWatchUrl } from '../../shared/youtube';
 
 interface ActiveTabBarProps {
   activeTab: TabInfo | null;
@@ -12,6 +13,7 @@ interface ActiveTabBarProps {
   onToggleAttachTab: (tabId: number) => void;
   onCaptureScreenshot: () => void;
   onStartRegionSnip: () => void;
+  onAttachYouTubeTranscript: () => void;
   onGroupAttachedTabs: (tabIds: number[]) => void;
 }
 
@@ -24,12 +26,14 @@ export function ActiveTabBar({
   onToggleAttachTab,
   onCaptureScreenshot,
   onStartRegionSnip,
+  onAttachYouTubeTranscript,
   onGroupAttachedTabs,
 }: ActiveTabBarProps) {
   const [tabsOpen, setTabsOpen] = useState(false);
 
   const host = extractHostname(activeTab?.url);
   const otherTabs = openTabs.filter((t) => t.id !== activeTab?.id);
+  const isYouTube = isYouTubeWatchUrl(activeTab?.url);
 
   return (
     <div className="relative shrink-0 px-2.5 py-1.5 bg-slate-50/90 dark:bg-slate-900/70 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
@@ -70,6 +74,18 @@ export function ActiveTabBar({
           <FileText className="w-3 h-3" />
           Page
         </button>
+
+        {isYouTube && (
+          <button
+            type="button"
+            onClick={onAttachYouTubeTranscript}
+            title="Attach YouTube video transcript"
+            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-medium bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 hover:bg-red-100 cursor-pointer"
+          >
+            <Youtube className="w-3 h-3" />
+            Transcript
+          </button>
+        )}
 
         <button
           type="button"

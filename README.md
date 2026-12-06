@@ -2,29 +2,25 @@
 
 An open-source Chrome Manifest V3 extension that lets you use **Google Gemini in any browser tab** via Chrome's **Side Panel** — just like Claude in Chrome, **with zero API key required**.
 
-It uses your already signed-in `gemini.google.com` Google session in Chrome by default (and also supports Chrome Built-in AI / Gemini Nano or an optional Gemini API key).
+It uses your already signed-in `gemini.google.com` Google session in Chrome by default, and also supports Chrome Built-in AI (Gemini Nano) or an optional Gemini API key.
 
 ## Highlights
 
-- **Zero API Key Required (Default)**: Connects automatically using your existing signed-in Google Gemini Chrome session (`https://gemini.google.com/app`) in a quiet background tab. No API keys or extra billing setup needed.
-- **Native Chrome Side Panel (`Alt+G`)**: Chat alongside any webpage in **Ask** mode (page & tab Q&A) or **Agent** mode (autonomous multi-step browser actions).
-- **22 Browser Automation Tools**:
-  - **Inspect & Read**: `read_page` (compact `[e1]`, `[e2]` interactive accessibility tree across open Shadow DOM & same-origin iframes), `get_page_text`, `take_screenshot` (with optional numbered Set-of-Mark element badges), `get_selected_text`, `find_in_page`, `get_console_logs`, `get_accessibility_tree`.
-  - **Interact**: `click_element`, `type_text` (React/Vue/Angular controlled-input compatible), `press_key`, `select_option`, `scroll_page`, `hover_element`, `wait`.
-  - **Multi-Tab & Navigation**: `navigate`, `list_tabs`, `open_tab`, `switch_tab`, `close_tab`, `group_tabs` (organizes tabs into a labeled **Gemini** Chrome tab group).
-  - **Developer & Safety**: `evaluate_js` (CDP-backed, always high-risk gated) and `request_human_help`.
-- **Visual Grounding & Screenshots**: Capture full visible tabs, drag-snip custom regions on the page, or paste/drop images right into the composer.
-- **On-Page Agent Presence**: An isolated Shadow DOM overlay renders a subtle viewport glow, element highlights, and a floating **Stop** button whenever Agent mode acts on a page.
-- **Safety & Human Control**:
-  - Permission modes: **Ask each** (`ask`), **Auto-safe** (`auto-safe`), and **Full Auto** (`auto`).
-  - Destructive/financial buttons (`Delete`, `Buy`, `Pay`, `Checkout`), password/card fields, `close_tab`, and `evaluate_js` are flagged **High Risk**.
-  - Password values are always redacted (`[REDACTED]`) in snapshots and workflow recordings.
-  - Built-in **CAPTCHA & Login Hand-off** pauses and returns control to you instead of attempting to bypass challenges.
-- **Workflows, `/shortcuts`, `@` Tab Mentions & Scheduled Tasks**: Record browser interactions as reusable `/slash` commands, mention `@` tabs to attach multi-tab context, and schedule recurring runs via `chrome.alarms`.
-- **3 Connection Modes in Settings**:
-  1. **Signed-in Gemini Web** (default — uses your active Chrome login, no API key)
-  2. **Chrome Built-in AI (Gemini Nano)** (local on-device Chrome Prompt API, no API key)
-  3. **Gemini API Key** (optional direct REST streaming with Thinking & native tool schemas)
+- **Zero API Key Required (Default)**: Connects automatically to your active signed-in `https://gemini.google.com/app` session in a quiet background tab.
+- **Header Model Switcher**:
+  - In **Gemini Web** mode: switch live between **Fast**, **Thinking**, and **Pro** (or sync models directly from `gemini.google.com`'s `<bard-mode-switcher>`).
+  - Switch in one click between **Gemini Web**, **Chrome Built-in AI (Gemini Nano)**, and **Gemini API Key** (`gemini-3.8-flash`, `gemini-4-carbon`, `gemini-4-neon`, custom models + Thinking Level).
+- **Rich `+` Add & Tools Menu**:
+  - **Add Files & Media**: Upload images, PDFs, code, CSV, Markdown, or text files; paste from clipboard; or open **Add from Google Drive** in Gemini Web.
+  - **Browser Context**: Attach current page text, selected text, full screenshot, **Set-of-Mark annotated screenshot (`[e1]` labels)**, region snip, console warnings & errors, **YouTube video transcript**, or open tabs (`@`).
+  - **Gemini Tools & Modes**: Toggle **Deep Research**, **Canvas**, **Create Image**, and **Guided Learning**.
+- **23 Browser Automation Tools (Agent Mode)**:
+  - `read_page`, `get_page_text`, `take_screenshot`, `get_selected_text`, `find_in_page`, `get_console_logs`, `get_accessibility_tree`, `get_youtube_transcript`, `click_element`, `type_text`, `press_key`, `select_option`, `scroll_page`, `hover_element`, `wait`, `navigate`, `list_tabs`, `open_tab`, `switch_tab`, `close_tab`, `group_tabs`, `evaluate_js`, `request_human_help`.
+- **Floating Selection Toolbar**: Highlight text on any webpage to get instant **Ask**, **Explain**, **Summarize**, **Translate**, and **Rewrite** pills (can be toggled in Settings).
+- **YouTube Video Assistant**: Extract timestamped captions with one click and jump the video player directly by clicking `[MM:SS]` timestamps inside Gemini's replies.
+- **Sandboxed Canvas Preview, Voice Input & Read Aloud**: Preview generated HTML/SVG artifacts inside a sandboxed `<iframe sandbox="">`, dictate prompts with microphone voice input, listen to responses via speech synthesis, or regenerate/edit prompts inline.
+- **Persistent Memory, Workflows & Schedules**: Store persistent facts Gemini remembers across tabs, record browser interactions as `/slash` shortcuts, and schedule recurring tasks with `chrome.alarms`.
+- **Safety & Human Control**: `ask` / `auto-safe` / `auto` permission modes, high-risk approval gates, password redaction (`[REDACTED]`), domain blocklists, and CAPTCHA/login human hand-off pausing.
 
 ## Quick Install (Unpacked in Chrome)
 
@@ -41,36 +37,14 @@ It uses your already signed-in `gemini.google.com` Google session in Chrome by d
    - Click **Load unpacked**
    - Select the generated `dist/` folder
 3. **Start using Gemini in any tab**:
-   - Make sure you are signed into [gemini.google.com](https://gemini.google.com) in Chrome
+   - Ensure you are signed into [gemini.google.com](https://gemini.google.com) in Chrome
    - Click the **Gemini in Chrome** toolbar icon or press `Alt+G`
-   - Ask about the current page or switch to **Agent** mode to automate actions!
 
 ## Keyboard Shortcuts & Context Menus
 
 - `Alt+G` — Open the Gemini Side Panel
 - `Alt+Shift+G` — Capture a screenshot of the active tab and open Gemini with it attached
-- **Right-click context menus**:
-  - *Ask Gemini about this page*
-  - *Summarize this page with Gemini*
-  - *Ask Gemini about "\<selection\>"*
-  - *Explain selection with Gemini*
-
-Customize Chrome shortcuts anytime at `chrome://extensions/shortcuts`.
-
-## Architecture
-
-```text
-src/
-├── background/         # MV3 Service Worker: Port hub, Gemini Web bridge controller,
-│                       # CDP wrapper, tab manager, 22-tool executor, agent loop, scheduler
-├── content/            # Classic IIFE scripts: page automation (content.js) and
-│                       # signed-in Gemini Web bridge (gemini-web-bridge.js)
-├── gemini/             # Web tool protocol, Built-in AI (Nano) adapter, REST SSE client,
-│                       # 22 tool definitions, history manager
-├── shared/             # Types, models, safety risk engine, storage, Markdown sanitizer
-├── sidepanel/          # React 19 + Tailwind CSS v4 Side Panel UI
-└── options/            # Full-page Extension Options UI
-```
+- **Right-click context menus**: *Ask Gemini about this page*, *Summarize this page with Gemini*, *Ask Gemini about "\<selection\>"*, *Explain selection with Gemini*
 
 ## Development & Testing
 

@@ -82,7 +82,7 @@ export async function runAgentTurn(
   userParts.push({ text: fullTextPrompt });
 
   for (const att of attachments) {
-    if (att.kind === 'image' && att.data && att.mimeType) {
+    if ((att.kind === 'image' || att.kind === 'file') && att.data && att.mimeType) {
       userParts.push({
         inlineData: {
           mimeType: att.mimeType,
@@ -101,6 +101,7 @@ export async function runAgentTurn(
     activeTab: input.activeTab,
     attachedTabs: input.attachedTabs,
     customInstructions: settings.systemInstructions,
+    memories: settings.memories,
   });
 
   const tools = mode === 'agent' ? ALL_TOOL_DECLARATIONS : [];
@@ -144,6 +145,12 @@ export async function runAgentTurn(
 
       if (response.usage) {
         modelMsg.usage = response.usage;
+      }
+      if (response.generatedImages && response.generatedImages.length > 0) {
+        modelMsg.generatedImages = [
+          ...(modelMsg.generatedImages || []),
+          ...response.generatedImages,
+        ];
       }
 
       conversation.apiContents = appendModelTurn(conversation.apiContents, response.rawModelParts);

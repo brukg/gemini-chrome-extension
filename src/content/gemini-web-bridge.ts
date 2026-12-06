@@ -1,4 +1,15 @@
-import type { GeminiWebRequest } from '../shared/types';
+import type { GeminiWebRequest, WebModelOption, WebToolMode } from '../shared/types';
+import {
+  extractGeneratedImages,
+  findDriveMenuOption,
+  findModelMenuItems,
+  findModelSwitcherButton,
+  findPlusOrToolsTrigger,
+  findToolMenuOption,
+  getCurrentWebModelName,
+  isDomElementVisible,
+  matchModelOption,
+} from './gemini-web-dom';
 
 declare global {
   interface Window {
@@ -48,12 +59,138 @@ let activeTimer: ReturnType<typeof setInterval> | null = null;
 let activeRequestId: string | null = null;
 
 function isElementDisplayed(el: Element): boolean {
-  if (el instanceof HTMLElement && el.hidden) return false;
-  if (typeof getComputedStyle === 'function') {
-    const style = getComputedStyle(el);
-    if (style.display === 'none' || style.visibility === 'hidden') return false;
+  return isDomElementVisible(el);
+}
+
+function closeOverlayMenus(): void {
+  document.dispatchEvent(
+    new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true })
+  );
+  const backdrop = document.querySelector<HTMLElement>('.cdk-overlay-backdrop');
+  backdrop?.click();
+}
+
+async function listModelsFromDom(openMenu = true): Promise<{
+  currentModel: string;
+  models: WebModelOption[];
+}> {
+  let currentModel = getCurrentWebModelName(document);
+  let domOptions = findModelMenuItems(document);
+  let openedByUs = false;
+
+  if (domOptions.length === 0 && openMenu) {
+    const trigger = findModelSwitcherButton(document);
+    if (trigger) {
+      trigger.click();
+      openedByUs = true;
+      await new Promise((r) => setTimeout(r, 120));
+      domOptions = findModelMenuItems(document);
+    }
   }
-  return true;
+
+  const models: WebModelOption[] = domOptions.map(({ id, name, description, active }) => ({
+    id,
+    name,
+    description,
+    active,
+  }));
+
+  if (openedByUs) {
+    closeOverlayMenus();
+  }
+
+  if (!currentModel) {
+    currentModel = models.find((m) => m.active)?.name || '';
+  }
+
+  return { currentModel, models };
+}
+
+async function selectModelInDom(modelName: string): Promise<{
+  selected: boolean;
+  currentModel: string;
+  models: WebModelOption[];
+}> {
+  let domOptions = findModelMenuItems(document);
+  let openedByUs = false;
+
+  if (domOptions.length === 0) {
+    const trigger = findModelSwitcherButton(document);
+    if (trigger) {
+      trigger.click();
+      openedByUs = true;
+      await new Promise((r) => setTimeout(r, 120));
+      domOptions = findModelMenuItems(document);
+    }
+  }
+
+  const matched = matchModelOption(domOptions, modelName);
+  let selected = false;
+  if (matched) {
+    matched.element.click();
+    selected = true;
+    await new Promise((r) => setTimeout(r, 100));
+  } else if (openedByUs) {
+    closeOverlayMenus();
+  }
+
+  const currentModel = getCurrentWebModelName(document) || (matched ? matched.name : '');
+  const models: WebModelOption[] = domOptions.map(({ id, name, description }) => ({
+    id,
+    name,
+    description,
+    active: matched ? name === matched.name : name === currentModel,
+  }));
+
+  return { selected, currentModel, models };
+}
+
+async function applyToolsInDom(tools: WebToolMode[]): Promise<{ applied: WebToolMode[] }> {
+  const applied: WebToolMode[] = [];
+  if (!tools || tools.length === 0) return { applied };
+
+  for (const mode of tools) {
+    let optionEl = findToolMenuOption(document, mode);
+    let openedMenu = false;
+    if (!optionEl) {
+      const trigger = findPlusOrToolsTrigger(document);
+      if (trigger) {
+        trigger.click();
+        openedMenu = true;
+        await new Promise((r) => setTimeout(r, 120));
+        optionEl = findToolMenuOption(document, mode);
+      }
+    }
+    if (optionEl) {
+      const alreadyPressed = optionEl.getAttribute('aria-pressed') === 'true';
+      if (!alreadyPressed) {
+        optionEl.click();
+        await new Promise((r) => setTimeout(r, 80));
+      }
+      applied.push(mode);
+    } else if (openedMenu) {
+      closeOverlayMenus();
+    }
+  }
+
+  return { applied };
+}
+
+async function openDriveInDom(): Promise<{ opened: boolean }> {
+  let driveEl = findDriveMenuOption(document);
+  if (!driveEl) {
+    const trigger = findPlusOrToolsTrigger(document);
+    if (trigger) {
+      trigger.click();
+      await new Promise((r) => setTimeout(r, 120));
+      driveEl = findDriveMenuOption(document);
+    }
+  }
+  if (driveEl) {
+    driveEl.click();
+    return { opened: true };
+  }
+  return { opened: false };
 }
 
 function findComposer(): HTMLElement | null {
@@ -279,8 +416,20 @@ async function handleSendPrompt(req: Extract<GeminiWebRequest, { type: 'GEMINI_W
   const baselineLastText =
     baselineCount > 0 ? domToMarkdownText(findResponseElements()[baselineCount - 1]) : '';
 
-  if (req.images && req.images.length > 0) {
-    await attachImagesToComposer(composer, req.images);
+  if (req.modelName) {
+    const current = getCurrentWebModelName(document);
+    if (!current || current.toLowerCase() !== req.modelName.trim().toLowerCase()) {
+      await selectModelInDom(req.modelName).catch(() => {});
+    }
+  }
+
+  if (req.tools && req.tools.length > 0) {
+    await applyToolsInDom(req.tools).catch(() => {});
+  }
+
+  const allBinaryFiles = [...(req.files ?? []), ...(req.images ?? [])];
+  if (allBinaryFiles.length > 0) {
+    await attachImagesToComposer(composer, allBinaryFiles);
   }
 
   setComposerText(composer, req.prompt);
@@ -343,11 +492,13 @@ async function handleSendPrompt(req: Extract<GeminiWebRequest, { type: 'GEMINI_W
 
     if (lastText.trim().length > 0 && !generating && stableFor >= stabilityMs) {
       const finalText = lastText;
+      const generatedImages = extractGeneratedImages(latestNode);
       stopActiveObserver();
       notifyBackground({
         type: 'GEMINI_WEB_DONE',
         requestId: req.requestId,
         fullText: finalText,
+        generatedImages,
       });
       return;
     }
@@ -408,8 +559,35 @@ if (!window.__GEMINI_WEB_BRIDGE_LOADED__) {
 
       switch (req.type) {
         case 'GEMINI_WEB_CHECK':
-          sendResponse({ ok: true, data: checkSignedIn() });
+          sendResponse({
+            ok: true,
+            data: { ...checkSignedIn(), currentModel: getCurrentWebModelName(document) },
+          });
           return false;
+
+        case 'GEMINI_WEB_LIST_MODELS':
+          void listModelsFromDom(req.openMenu !== false)
+            .then((data) => sendResponse({ ok: true, data }))
+            .catch((err) => sendResponse({ ok: false, error: String(err) }));
+          return true;
+
+        case 'GEMINI_WEB_SELECT_MODEL':
+          void selectModelInDom(req.modelName)
+            .then((data) => sendResponse({ ok: true, data }))
+            .catch((err) => sendResponse({ ok: false, error: String(err) }));
+          return true;
+
+        case 'GEMINI_WEB_SELECT_TOOLS':
+          void applyToolsInDom(req.tools)
+            .then((data) => sendResponse({ ok: true, data }))
+            .catch((err) => sendResponse({ ok: false, error: String(err) }));
+          return true;
+
+        case 'GEMINI_WEB_OPEN_DRIVE':
+          void openDriveInDom()
+            .then((data) => sendResponse({ ok: true, data }))
+            .catch((err) => sendResponse({ ok: false, error: String(err) }));
+          return true;
 
         case 'GEMINI_WEB_SEND':
           sendResponse({ ok: true, data: { accepted: true } });

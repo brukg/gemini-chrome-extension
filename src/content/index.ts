@@ -15,6 +15,8 @@ import { getCapturedConsoleLogs, installConsoleCapture } from './console-capture
 import { captureDomSnapshot, extractPageText } from './dom-snapshot';
 import { setAgentActiveOverlay, setSetOfMarkBadges, startRegionSelection } from './overlay';
 import { startWorkflowRecording, stopWorkflowRecording } from './recorder';
+import { installSelectionToolbar, setSelectionToolbarEnabled } from './selection-toolbar';
+import { extractYouTubeTranscript, seekYouTubeVideo } from './youtube-extractor';
 
 declare global {
   interface Window {
@@ -124,6 +126,13 @@ async function handleContentRequest(req: ContentRequest): Promise<ContentRespons
         return { ok: true, data: { steps: stopWorkflowRecording() } };
       case 'GET_CONSOLE_LOGS':
         return { ok: true, data: { logs: getCapturedConsoleLogs() } };
+      case 'GET_YOUTUBE_TRANSCRIPT':
+        return { ok: true, data: await extractYouTubeTranscript() };
+      case 'SEEK_YOUTUBE':
+        return { ok: true, data: seekYouTubeVideo(req.seconds) };
+      case 'SET_SELECTION_TOOLBAR':
+        setSelectionToolbarEnabled(req.enabled);
+        return { ok: true, data: { enabled: req.enabled } };
       default:
         return { ok: false, error: `Unknown content request type` };
     }
@@ -138,6 +147,28 @@ async function handleContentRequest(req: ContentRequest): Promise<ContentRespons
 if (!window.__GEMINI_CHROME_EXT_LOADED__) {
   window.__GEMINI_CHROME_EXT_LOADED__ = true;
   installConsoleCapture();
+  installSelectionToolbar();
+
+  if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+    chrome.storage.local
+      .get('gemini_chrome_settings')
+      .then((res) => {
+        const s = res.gemini_chrome_settings as { floatingSelectionToolbar?: boolean } | undefined;
+        if (s && typeof s.floatingSelectionToolbar === 'boolean') {
+          setSelectionToolbarEnabled(s.floatingSelectionToolbar);
+        }
+      })
+      .catch(() => {});
+
+    chrome.storage.onChanged?.addListener((changes, area) => {
+      if (area === 'local' && changes.gemini_chrome_settings?.newValue) {
+        const s = changes.gemini_chrome_settings.newValue as { floatingSelectionToolbar?: boolean };
+        if (typeof s.floatingSelectionToolbar === 'boolean') {
+          setSelectionToolbarEnabled(s.floatingSelectionToolbar);
+        }
+      }
+    });
+  }
 
   if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
     chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {

@@ -76,7 +76,7 @@ function startMockServer() {
   <body style="font-family: sans-serif; max-width: 640px; margin: 40px auto; padding: 16px;">
     <h1>Acme Portal Demo</h1>
     <article>
-      <p>Quarterly revenue reached $4.2M with 99.95% uptime across three regions.</p>
+      <p id="revenue-p">Quarterly revenue reached $4.2M with 99.95% uptime across three regions.</p>
     </article>
     <form id="portal-form" style="margin-top: 20px; display: grid; gap: 10px;">
       <label for="full-name">Full Name</label>
@@ -102,7 +102,7 @@ function startMockServer() {
       return;
     }
 
-    // 2. Signed-in gemini.google.com web UI simulation (no API key needed)
+    // 2. Signed-in gemini.google.com web UI simulation (with bard-mode-switcher & tools)
     if (req.method === 'GET' && url.pathname === '/gemini-web') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(`<!doctype html>
@@ -111,18 +111,71 @@ function startMockServer() {
   <body>
     <header>
       <button type="button" aria-label="New chat" id="new-chat">New chat</button>
+      <bard-mode-switcher>
+        <button type="button" id="mode-btn" aria-label="Select model">Fast</button>
+      </bard-mode-switcher>
+      <div class="cdk-overlay-pane" id="model-menu" style="display:none">
+        <button type="button" role="menuitemradio" aria-checked="true" data-model="Fast">Fast<span>Answers quickly</span></button>
+        <button type="button" role="menuitemradio" aria-checked="false" data-model="Thinking">Thinking<span>Solves complex problems</span></button>
+        <button type="button" role="menuitemradio" aria-checked="false" data-model="Pro">Pro<span>Advanced math and code</span></button>
+      </div>
     </header>
     <main id="chat-feed"></main>
+    <div id="tools-bar">
+      <button type="button" id="tools-btn" aria-label="Tools">Tools</button>
+      <div id="tools-menu" data-testid="tools-menu" style="display:none">
+        <button type="button" role="menuitem" aria-pressed="false">Deep Research</button>
+        <button type="button" role="menuitem" aria-pressed="false">Canvas</button>
+        <button type="button" role="menuitem" aria-pressed="false">Create image</button>
+      </div>
+    </div>
+    <input type="file" id="web-file-input" multiple />
     <rich-textarea>
       <div class="ql-editor ql-blank" contenteditable="true" role="textbox" aria-label="Enter a prompt here"></div>
     </rich-textarea>
     <button type="button" class="send-button" aria-label="Send message">Send</button>
     <script>
       let cachedApplyRef = 'e3';
+      let currentModel = 'Fast';
       const feed = document.getElementById('chat-feed');
       const editor = document.querySelector('.ql-editor');
       const sendBtn = document.querySelector('.send-button');
       const newChatBtn = document.getElementById('new-chat');
+      const modeBtn = document.getElementById('mode-btn');
+      const modelMenu = document.getElementById('model-menu');
+      const toolsBtn = document.getElementById('tools-btn');
+      const toolsMenu = document.getElementById('tools-menu');
+
+      modeBtn.addEventListener('click', () => {
+        modelMenu.style.display = modelMenu.style.display === 'none' ? 'block' : 'none';
+      });
+      modelMenu.querySelectorAll('[role="menuitemradio"]').forEach((opt) => {
+        opt.addEventListener('click', () => {
+          currentModel = opt.getAttribute('data-model');
+          modeBtn.textContent = currentModel;
+          modelMenu.querySelectorAll('[role="menuitemradio"]').forEach((el) => {
+            el.setAttribute('aria-checked', el === opt ? 'true' : 'false');
+          });
+          modelMenu.style.display = 'none';
+        });
+      });
+
+      toolsBtn.addEventListener('click', () => {
+        toolsMenu.style.display = toolsMenu.style.display === 'none' ? 'block' : 'none';
+      });
+      toolsMenu.querySelectorAll('[role="menuitem"]').forEach((opt) => {
+        opt.addEventListener('click', () => {
+          const pressed = opt.getAttribute('aria-pressed') === 'true';
+          opt.setAttribute('aria-pressed', pressed ? 'false' : 'true');
+        });
+      });
+
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          modelMenu.style.display = 'none';
+          toolsMenu.style.display = 'none';
+        }
+      });
 
       newChatBtn.addEventListener('click', () => {
         feed.innerHTML = '';
@@ -156,7 +209,14 @@ function startMockServer() {
 
         if (prompt.includes('Summarize the revenue')) {
           appendModelReply((el) => {
-            el.innerHTML = '<p>Quarterly revenue reached <strong>$4.2M</strong> with <strong>99.95%</strong> uptime.</p>';
+            el.innerHTML = '<p>[' + currentModel + '] Quarterly revenue reached <strong>$4.2M</strong> with <strong>99.95%</strong> uptime.</p>';
+          });
+          return;
+        }
+
+        if (prompt.includes('Inspect attached notes')) {
+          appendModelReply((el) => {
+            el.innerHTML = '<p>[' + currentModel + '] Canvas note received.</p><pre><code class="language-html">&lt;h1&gt;Canvas Preview OK&lt;/h1&gt;</code></pre>';
           });
           return;
         }
@@ -191,13 +251,13 @@ function startMockServer() {
 
         if (prompt.includes('[Tool Result: click_element]')) {
           appendModelReply((el) => {
-            el.innerHTML = '<p>Completed via Gemini Web! Filled Full Name with <strong>Alice</strong> and clicked <strong>Apply Changes</strong>.</p>';
+            el.innerHTML = '<p>Completed via Gemini Web (' + currentModel + ')! Filled Full Name with <strong>Alice</strong> and clicked <strong>Apply Changes</strong>.</p>';
           });
           return;
         }
 
         appendModelReply((el) => {
-          el.innerHTML = '<p>Echo: ' + prompt.slice(0, 60) + '</p>';
+          el.innerHTML = '<p>Echo (' + currentModel + '): ' + prompt.slice(0, 60) + '</p>';
         });
       });
     </script>
@@ -239,7 +299,6 @@ function startMockServer() {
         res.end(JSON.stringify({ error: { message: 'Invalid API key' } }));
         return;
       }
-
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
@@ -248,10 +307,7 @@ function startMockServer() {
           {
             content: {
               role: 'model',
-              parts: [
-                { thought: true, text: 'Verified API mode.' },
-                { text: 'API provider response OK.' },
-              ],
+              parts: [{ text: 'API provider response OK.' }],
             },
             finishReason: 'STOP',
           },
@@ -306,6 +362,27 @@ async function run() {
     const fixturePage = await context.newPage();
     await fixturePage.goto(`${baseUrl}/fixture`, { waitUntil: 'domcontentloaded' });
 
+    // Verify Floating Selection Toolbar on webpage when selecting text
+    await fixturePage.evaluate(() => {
+      const p = document.getElementById('revenue-p');
+      const range = document.createRange();
+      range.selectNodeContents(p);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    });
+    await fixturePage.waitForFunction(
+      () => {
+        const host = document.getElementById('gemini-chrome-overlay-root');
+        const bar = host?.shadowRoot?.querySelector('[data-testid="gemini-selection-toolbar"]');
+        return bar && getComputedStyle(bar).display !== 'none';
+      },
+      null,
+      { timeout: 5000 }
+    );
+    await fixturePage.evaluate(() => window.getSelection()?.removeAllRanges());
+
     const sidepanelPage = await context.newPage();
     await sidepanelPage.setViewportSize({ width: 420, height: 760 });
     const panelErrors = [];
@@ -318,65 +395,113 @@ async function run() {
       waitUntil: 'domcontentloaded',
     });
 
-    // 1. ZERO-API-KEY default lands straight in chat workspace (no API key gate!)
+    // 1. Zero-API-key workspace loads with model switcher & + button
     await sidepanelPage.waitForSelector('[data-testid="send-btn"]', { timeout: 10000 });
-    await sidepanelPage.waitForSelector('[data-testid="provider-pill"]', { timeout: 10000 });
-    await sidepanelPage.waitForFunction(
-      () => document.body.innerText.includes('Acme Portal Demo'),
-      null,
-      { timeout: 10000 }
-    );
-    await saveShot(sidepanelPage, '01-zero-key-workspace.png');
+    await sidepanelPage.waitForSelector('[data-testid="model-switcher-btn"]', { timeout: 10000 });
+    await sidepanelPage.waitForSelector('[data-testid="plus-menu-btn"]', { timeout: 10000 });
 
-    // Point Gemini Web URL to our local signed-in mock (/gemini-web) via Settings — STILL NO API KEY!
-    await sidepanelPage.click('[data-testid="provider-pill"]');
-    await sidepanelPage.waitForSelector('input[type="url"]', { timeout: 5000 });
-    await saveShot(sidepanelPage, '05-settings-providers.png');
+    // Point Gemini Web URL to local mock (/gemini-web)
+    await sidepanelPage.click('[data-testid="model-switcher-btn"]');
+    await sidepanelPage.click('button:has-text("API Key")');
+    await sidepanelPage.click('[data-testid="provider-web-btn"]');
     await sidepanelPage.fill('input[type="url"]', `${baseUrl}/gemini-web`);
     await sidepanelPage.locator('input[type="url"]').blur();
     await sidepanelPage.click('button[title="Back to chat"]');
 
-    // 2. Ask Mode via Signed-in Gemini Web (zero API key)
-    await sidepanelPage.click('button:has-text("Ask")');
-    await sidepanelPage.fill('textarea', 'Summarize the revenue numbers on this page');
+    // 2. Test Model Switcher (sync from Gemini Web DOM & switch Fast -> Thinking)
+    await sidepanelPage.click('[data-testid="model-switcher-btn"]');
+    await sidepanelPage.waitForSelector('[data-testid="model-switcher-popover"]', { timeout: 5000 });
+    await sidepanelPage.click('[data-testid="refresh-web-models-btn"]');
+    await sidepanelPage.waitForSelector('[data-testid="web-model-opt-thinking"]', { timeout: 10000 });
+    await saveShot(sidepanelPage, '01-model-switcher.png');
+    await sidepanelPage.click('[data-testid="web-model-opt-thinking"]');
+    await sidepanelPage.waitForFunction(
+      () =>
+        document
+          .querySelector('[data-testid="model-switcher-btn"]')
+          ?.textContent?.includes('Thinking'),
+      null,
+      { timeout: 10000 }
+    );
+
+    // 3. Test Rich + Menu (Tools toggle + Attach Page + Upload File + Canvas Preview)
+    await sidepanelPage.click('[data-testid="plus-menu-btn"]');
+    await sidepanelPage.waitForSelector('[data-testid="plus-menu-popover"]', { timeout: 5000 });
+    await saveShot(sidepanelPage, '02-plus-menu.png');
+    await sidepanelPage.click('[data-testid="plus-tool-canvas"]');
+    await sidepanelPage.waitForSelector('[data-testid="active-tool-chip-canvas"]', { timeout: 5000 });
+
+    await sidepanelPage.click('[data-testid="plus-menu-btn"]');
+    await sidepanelPage.click('[data-testid="plus-attach-page"]');
+    await sidepanelPage.waitForFunction(
+      () => document.body.innerText.includes('Page: Acme Portal Demo'),
+      null,
+      { timeout: 10000 }
+    );
+
+    // Upload a .txt file via + menu input
+    await sidepanelPage.setInputFiles('[data-testid="file-upload-input"]', {
+      name: 'notes.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from('Hello from notes.txt'),
+    });
+    await sidepanelPage.waitForFunction(
+      () => document.body.innerText.includes('notes.txt'),
+      null,
+      { timeout: 5000 }
+    );
+
+    await sidepanelPage.fill('textarea', 'Inspect attached notes');
     await sidepanelPage.click('[data-testid="send-btn"]');
     await sidepanelPage.waitForFunction(
-      () => document.body.innerText.includes('$4.2M'),
+      () => document.body.innerText.includes('[Thinking] Canvas note received.'),
       null,
       { timeout: 15000 }
     );
     await sidepanelPage.waitForSelector('[data-testid="send-btn"]', { timeout: 10000 });
-    await saveShot(sidepanelPage, '02-zero-key-ask.png');
+    await saveShot(sidepanelPage, '03-canvas-and-attachments.png');
 
-    // 3. Agent Mode via Signed-in Gemini Web (zero API key) + Approvals + Real DOM update!
+    // Verify Preview in Canvas modal opens cleanly
+    await sidepanelPage.click('button:has-text("Preview in Canvas")');
+    await sidepanelPage.waitForSelector('[data-testid="canvas-preview-modal"]', { timeout: 5000 });
+    await sidepanelPage.click('button[aria-label="Close Canvas preview"]');
+
+    // 4. Ask Mode with switched Thinking model
+    await sidepanelPage.click('button[aria-label="New Chat"]');
+    await sidepanelPage.click('button:has-text("Ask")');
+    await sidepanelPage.fill('textarea', 'Summarize the revenue numbers on this page');
+    await sidepanelPage.click('[data-testid="send-btn"]');
+    await sidepanelPage.waitForFunction(
+      () => document.body.innerText.includes('[Thinking]') && document.body.innerText.includes('$4.2M'),
+      null,
+      { timeout: 15000 }
+    );
+    await sidepanelPage.waitForSelector('[data-testid="send-btn"]', { timeout: 10000 });
+
+    // 5. Agent Mode + Approvals + Real DOM update
     await sidepanelPage.click('button[aria-label="New Chat"]');
     await sidepanelPage.click('button:has-text("Agent")');
     await sidepanelPage.fill('textarea', 'Fill Full Name with Alice and click Apply Changes');
     await sidepanelPage.click('[data-testid="send-btn"]');
 
-    // Approval #1: type_text
     await sidepanelPage.waitForSelector('[data-testid="approval-banner"]', { timeout: 15000 });
-    await saveShot(sidepanelPage, '03-zero-key-approval.png');
     await sidepanelPage.click('[data-testid="approve-btn"]');
-
-    // Approval #2: click_element
     await sidepanelPage.waitForSelector('[data-testid="approval-banner"]', { timeout: 15000 });
     await sidepanelPage.click('[data-testid="approve-btn"]');
 
     await sidepanelPage.waitForFunction(
-      () => document.body.innerText.includes('Completed via Gemini Web!'),
+      () => document.body.innerText.includes('Completed via Gemini Web (Thinking)!'),
       null,
       { timeout: 15000 }
     );
-    await saveShot(sidepanelPage, '04-zero-key-agent-complete.png');
+    await sidepanelPage.waitForSelector('[data-testid="send-btn"]', { timeout: 10000 });
 
-    // Verify actual fixture page DOM updated!
     const fixtureStatus = await fixturePage.textContent('#status-result');
     assert.equal(fixtureStatus, 'Applied for Alice (starter)');
 
-    // 4. Optional API Key provider still works cleanly too
-    await sidepanelPage.click('[data-testid="provider-pill"]');
-    await sidepanelPage.click('[data-testid="provider-api-btn"]');
+    // 6. Optional API Key mode check
+    await sidepanelPage.click('[data-testid="model-switcher-btn"]');
+    await sidepanelPage.click('button:has-text("API Key")');
     await sidepanelPage.fill('[data-testid="settings-api-key"]', 'e2e-mock-key-123');
     await sidepanelPage.fill('[data-testid="settings-base-url"]', baseUrl);
     await sidepanelPage.click('[data-testid="sync-models-btn"]');
@@ -386,7 +511,7 @@ async function run() {
       { timeout: 10000 }
     );
 
-    // 5. Options page renders cleanly
+    // 7. Options page renders cleanly
     const optionsPage = await context.newPage();
     const optionsErrors = [];
     optionsPage.on('pageerror', (err) => optionsErrors.push(err.message));
@@ -394,12 +519,13 @@ async function run() {
       waitUntil: 'domcontentloaded',
     });
     await optionsPage.waitForSelector('h1:has-text("Gemini in Chrome")', { timeout: 10000 });
-    await saveShot(optionsPage, '06-options.png');
 
     assert.deepEqual(panelErrors, [], `Unexpected sidepanel errors: ${panelErrors.join('; ')}`);
     assert.deepEqual(optionsErrors, [], `Unexpected options errors: ${optionsErrors.join('; ')}`);
 
-    console.log('E2E PASS: Zero-API-key Signed-in Gemini Web (Ask + Agent + Approvals + Real DOM mutation) and Optional API Key mode verified!');
+    console.log(
+      'E2E PASS: Model Switcher (Fast -> Thinking), + Menu (Files, Page Context, Canvas), Canvas Preview, Floating Selection Toolbar, Ask & Agent Approvals, and API Key mode verified!'
+    );
   } finally {
     if (context) await context.close().catch(() => {});
     server.close();

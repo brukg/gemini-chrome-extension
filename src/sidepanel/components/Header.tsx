@@ -1,17 +1,32 @@
 import { Clock, History, Plus, Settings, Workflow } from 'lucide-react';
-import type { AgentMode, AuthProvider, ModelOption, WebSessionStatus } from '../../shared/types';
+import type {
+  AgentMode,
+  AuthProvider,
+  ModelOption,
+  ThinkingLevel,
+  WebModelOption,
+  WebSessionStatus,
+} from '../../shared/types';
 import { GeminiSparkleIcon } from './GeminiLogo';
+import { ModelSelector } from './ModelSelector';
 
 export type ActiveDrawer = 'chat' | 'history' | 'workflows' | 'schedules' | 'settings';
 
 interface HeaderProps {
   authProvider: AuthProvider;
   webSession: WebSessionStatus;
+  webModel: string;
+  webModels: WebModelOption[];
   mode: AgentMode;
   onModeChange: (mode: AgentMode) => void;
   model: string;
   models: ModelOption[];
+  thinkingLevel: ThinkingLevel;
   onModelChange: (modelId: string) => void;
+  onSelectWebModel: (modelName: string) => void;
+  onRefreshWebModels: () => void;
+  onSelectThinkingLevel: (level: ThinkingLevel) => void;
+  onSwitchProvider: (provider: AuthProvider) => void;
   activeDrawer: ActiveDrawer;
   onSelectDrawer: (drawer: ActiveDrawer) => void;
   onNewChat: () => void;
@@ -20,24 +35,22 @@ interface HeaderProps {
 export function Header({
   authProvider,
   webSession,
+  webModel,
+  webModels,
   mode,
   onModeChange,
   model,
   models,
+  thinkingLevel,
   onModelChange,
+  onSelectWebModel,
+  onRefreshWebModels,
+  onSelectThinkingLevel,
+  onSwitchProvider,
   activeDrawer,
   onSelectDrawer,
   onNewChat,
 }: HeaderProps) {
-  const dotColor =
-    webSession.state === 'connected'
-      ? 'bg-emerald-500'
-      : webSession.state === 'connecting'
-      ? 'bg-blue-500 animate-pulse'
-      : webSession.state === 'needs_signin' || webSession.state === 'error'
-      ? 'bg-amber-500'
-      : 'bg-slate-400';
-
   return (
     <header className="h-12 shrink-0 px-2.5 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between gap-1.5">
       <div className="flex items-center gap-1.5 min-w-0">
@@ -50,37 +63,21 @@ export function Header({
           <GeminiSparkleIcon className="w-5 h-5" />
         </button>
 
-        {authProvider === 'api' ? (
-          <select
-            aria-label="Select Gemini model"
-            value={model}
-            onChange={(e) => onModelChange(e.target.value)}
-            className="max-w-[130px] text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 rounded-lg px-2 py-1 border border-transparent hover:border-slate-300 dark:hover:border-slate-700 focus:outline-none focus:ring-1 focus:ring-blue-500 truncate cursor-pointer"
-          >
-            {models.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.name}
-              </option>
-            ))}
-          </select>
-        ) : (
-          <button
-            type="button"
-            onClick={() => onSelectDrawer('settings')}
-            title="Switch Gemini connection mode in Settings"
-            data-testid="provider-pill"
-            className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200/70 dark:hover:bg-slate-700 text-[11px] font-semibold text-slate-800 dark:text-slate-100 truncate cursor-pointer"
-          >
-            <span
-              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                authProvider === 'builtin' ? 'bg-indigo-500' : dotColor
-              }`}
-            />
-            <span className="truncate">
-              {authProvider === 'builtin' ? 'Gemini Nano' : 'Gemini Web'}
-            </span>
-          </button>
-        )}
+        <ModelSelector
+          authProvider={authProvider}
+          webSession={webSession}
+          webModel={webModel}
+          webModels={webModels}
+          apiModel={model}
+          apiModels={models}
+          thinkingLevel={thinkingLevel}
+          onSelectWebModel={onSelectWebModel}
+          onRefreshWebModels={onRefreshWebModels}
+          onSelectApiModel={onModelChange}
+          onSelectThinkingLevel={onSelectThinkingLevel}
+          onSwitchProvider={onSwitchProvider}
+          onOpenSettings={() => onSelectDrawer('settings')}
+        />
 
         <div
           className="inline-flex rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5 border border-slate-200 dark:border-slate-700 shrink-0"

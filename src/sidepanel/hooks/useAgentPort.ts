@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { DEFAULT_WEB_MODELS } from '../../background/gemini-web';
 import { SIDEPANEL_PORT_NAME } from '../../shared/messaging';
 import { CURATED_MODELS, mergeModels } from '../../shared/models';
 import { DEFAULT_SETTINGS } from '../../shared/storage';
@@ -19,7 +20,9 @@ import type {
   ScheduleRunLog,
   ScheduledTask,
   TabInfo,
+  WebModelOption,
   WebSessionStatus,
+  WebToolMode,
   WorkflowShortcut,
 } from '../../shared/types';
 
@@ -55,6 +58,9 @@ export function useAgentPort() {
 
   const [mode, setMode] = useState<AgentMode>('agent');
   const [model, setModel] = useState<string>(DEFAULT_SETTINGS.model);
+  const [webModel, setWebModel] = useState<string>(DEFAULT_SETTINGS.webModel);
+  const [webModels, setWebModels] = useState<WebModelOption[]>(DEFAULT_WEB_MODELS);
+  const [activeTools, setActiveTools] = useState<WebToolMode[]>([]);
   const [permissionMode, setPermissionMode] = useState<PermissionMode>(DEFAULT_SETTINGS.permissionMode);
   const [autoAttachPageContext, setAutoAttachPageContext] = useState<boolean>(true);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
@@ -97,6 +103,7 @@ export function useAgentPort() {
           const s = event.state;
           setSettings(s.settings);
           setWebSession(s.webSession);
+          setWebModels(s.webSession.availableModels ?? DEFAULT_WEB_MODELS);
           setConversations(s.conversations);
           setShortcuts(s.shortcuts);
           setSchedules(s.schedules);
@@ -113,6 +120,7 @@ export function useAgentPort() {
             initializedPrefsRef.current = true;
             setMode(s.settings.defaultMode);
             setModel(s.settings.model);
+            setWebModel(s.webSession.currentModel || s.settings.webModel || 'Fast');
             setPermissionMode(s.settings.permissionMode);
             setAutoAttachPageContext(s.settings.autoAttachPageContext);
           }
@@ -147,10 +155,22 @@ export function useAgentPort() {
 
         case 'SETTINGS_UPDATED':
           setSettings(event.settings);
+          if (event.settings.webModel) setWebModel(event.settings.webModel);
           break;
 
         case 'WEB_SESSION_UPDATED':
           setWebSession(event.status);
+          if (event.status.currentModel) setWebModel(event.status.currentModel);
+          if (event.status.availableModels?.length) setWebModels(event.status.availableModels);
+          break;
+
+        case 'WEB_MODELS_UPDATED':
+          setWebModels(event.models);
+          if (event.currentModel) setWebModel(event.currentModel);
+          break;
+
+        case 'ATTACHMENT_ADDED':
+          setAttachments((prev) => [...prev, event.attachment]);
           break;
 
         case 'ACTIVE_TAB_CHANGED':
@@ -406,6 +426,8 @@ export function useAgentPort() {
         text: text || 'Analyze the attached content.',
         mode: overrideMode ?? mode,
         model,
+        webModel,
+        activeTools,
         permissionMode,
         attachments,
         attachedTabIds,
@@ -420,6 +442,7 @@ export function useAgentPort() {
     [
       activeConversationId,
       activeRun,
+      activeTools,
       attachedTabIds,
       attachments,
       autoAttachPageContext,
@@ -428,8 +451,58 @@ export function useAgentPort() {
       model,
       permissionMode,
       post,
+      webModel,
     ]
   );
+
+  const selectWebModel = useCallback(
+    (modelName: string) => {
+      setWebModel(modelName);
+      post({ type: 'SELECT_WEB_MODEL', modelName });
+    },
+    [post]
+  );
+
+  const refreshWebModels = useCallback(() => {
+    post({ type: 'LIST_WEB_MODELS', openMenu: true });
+  }, [post]);
+
+  const toggleToolMode = useCallback((toolMode: WebToolMode) => {
+    setActiveTools((prev) =>
+      prev.includes(toolMode) ? prev.filter((t) => t !== toolMode) : [...prev, toolMode]
+    );
+  }, []);
+
+  const regenerateLastResponse = useCallback(() => {
+    if (activeRun || !activeConversation) return;
+    const userMsgs = activeConversation.uiMessages.filter((m) => m.role === 'user');
+    const lastUser = userMsgs[userMsgs.length - 1];
+    if (!lastUser) return;
+    post({
+      type: 'SEND_MESSAGE',
+      conversationId: activeConversation.id,
+      text: lastUser.text,
+      mode,
+      model,
+      webModel,
+      activeTools,
+      permissionMode,
+      attachments: lastUser.attachments ?? [],
+      attachedTabIds,
+      autoAttachPageContext,
+    });
+  }, [
+    activeConversation,
+    activeRun,
+    activeTools,
+    attachedTabIds,
+    autoAttachPageContext,
+    mode,
+    model,
+    permissionMode,
+    post,
+    webModel,
+  ]);
 
   const abortRun = useCallback(() => {
     post({ type: 'ABORT_RUN', runId: activeRun?.runId });
@@ -515,6 +588,13 @@ export function useAgentPort() {
     setMode,
     model,
     setModel,
+    webModel,
+    webModels,
+    selectWebModel,
+    refreshWebModels,
+    activeTools,
+    toggleToolMode,
+    regenerateLastResponse,
     permissionMode,
     setPermissionMode,
     autoAttachPageContext,

@@ -5,11 +5,28 @@ export type ThinkingLevel = 'off' | 'low' | 'medium' | 'high';
 export type ThemeMode = 'system' | 'light' | 'dark';
 export type ActionRisk = 'read' | 'write' | 'high';
 export type SitePermissionOverride = 'auto-safe' | 'blocked';
+export type WebToolMode = 'deep_research' | 'canvas' | 'create_image' | 'guided_learning';
+
+export interface WebModelOption {
+  id: string;
+  name: string;
+  description?: string;
+  active?: boolean;
+}
+
+export interface MemoryFact {
+  id: string;
+  text: string;
+  createdAt: number;
+}
 
 export interface WebSessionStatus {
   state: 'unknown' | 'connected' | 'connecting' | 'needs_signin' | 'error';
   tabId?: number;
   message?: string;
+  currentModel?: string;
+  availableModels?: WebModelOption[];
+  activeTools?: WebToolMode[];
 }
 
 export interface ModelOption {
@@ -24,6 +41,7 @@ export interface ModelOption {
 export interface ExtensionSettings {
   authProvider: AuthProvider;
   geminiWebUrl: string;
+  webModel: string;
   apiKey: string;
   baseUrl: string;
   model: string;
@@ -34,11 +52,13 @@ export interface ExtensionSettings {
   defaultMode: AgentMode;
   enableCdp: boolean;
   autoAttachPageContext: boolean;
+  floatingSelectionToolbar: boolean;
   maxSteps: number;
   theme: ThemeMode;
   sitePermissions: Record<string, SitePermissionOverride>;
   blockedDomains: string[];
   systemInstructions: string;
+  memories: MemoryFact[];
 }
 
 export interface GeminiInlineData {
@@ -98,11 +118,14 @@ export interface GeminiUsageMetadata {
 
 export interface Attachment {
   id: string;
-  kind: 'image' | 'tab';
+  kind: 'image' | 'file' | 'tab' | 'selection' | 'console' | 'youtube';
   name: string;
   mimeType?: string;
   data?: string;
   previewDataUrl?: string;
+  textContent?: string;
+  sizeBytes?: number;
+  meta?: string;
   tabId?: number;
   url?: string;
 }
@@ -128,6 +151,7 @@ export interface UIMessage {
   thought?: string;
   attachments?: Attachment[];
   toolSteps?: ToolStep[];
+  generatedImages?: Array<{ url: string; alt?: string }>;
   timestamp: number;
   usage?: GeminiUsageMetadata;
   error?: string;
@@ -317,12 +341,23 @@ export type PanelToBackgroundMessage =
   | { type: 'CHECK_WEB_SESSION'; ensureTab?: boolean }
   | { type: 'OPEN_GEMINI_SIGNIN' }
   | { type: 'START_NEW_WEB_CHAT' }
+  | { type: 'LIST_WEB_MODELS'; openMenu?: boolean }
+  | { type: 'SELECT_WEB_MODEL'; modelName: string }
+  | { type: 'OPEN_GEMINI_DRIVE_PICKER' }
+  | { type: 'ATTACH_CURRENT_PAGE'; tabId?: number }
+  | { type: 'ATTACH_SELECTION'; tabId?: number }
+  | { type: 'ATTACH_CONSOLE_LOGS'; tabId?: number }
+  | { type: 'ATTACH_YOUTUBE_TRANSCRIPT'; tabId?: number }
+  | { type: 'CAPTURE_ANNOTATED_SCREENSHOT'; tabId?: number }
+  | { type: 'SEEK_YOUTUBE_VIDEO'; seconds: number; tabId?: number }
   | {
       type: 'SEND_MESSAGE';
       conversationId?: string;
       text: string;
       mode: AgentMode;
       model: string;
+      webModel?: string;
+      activeTools?: WebToolMode[];
       permissionMode: PermissionMode;
       attachments: Attachment[];
       attachedTabIds: number[];
@@ -352,6 +387,8 @@ export type BackgroundToPanelEvent =
   | { type: 'STATE_SNAPSHOT'; state: ExtensionStateSnapshot }
   | { type: 'SETTINGS_UPDATED'; settings: ExtensionSettings }
   | { type: 'WEB_SESSION_UPDATED'; status: WebSessionStatus }
+  | { type: 'WEB_MODELS_UPDATED'; currentModel?: string; models: WebModelOption[] }
+  | { type: 'ATTACHMENT_ADDED'; attachment: Attachment }
   | { type: 'CONVERSATION_UPDATED'; conversation: Conversation }
   | { type: 'ACTIVE_TAB_CHANGED'; activeTab: TabInfo | null; openTabs: TabInfo[] }
   | { type: 'RUN_STARTED'; runId: string; conversationId: string; statusText: string }
@@ -390,7 +427,10 @@ export type ContentRequest =
   | { type: 'START_REGION_SELECT' }
   | { type: 'START_RECORDING' }
   | { type: 'STOP_RECORDING' }
-  | { type: 'GET_CONSOLE_LOGS' };
+  | { type: 'GET_CONSOLE_LOGS' }
+  | { type: 'GET_YOUTUBE_TRANSCRIPT' }
+  | { type: 'SEEK_YOUTUBE'; seconds: number }
+  | { type: 'SET_SELECTION_TOOLBAR'; enabled: boolean };
 
 export interface ContentResponse<T = Record<string, unknown>> {
   ok: boolean;
@@ -400,11 +440,18 @@ export interface ContentResponse<T = Record<string, unknown>> {
 
 export type GeminiWebRequest =
   | { type: 'GEMINI_WEB_CHECK' }
+  | { type: 'GEMINI_WEB_LIST_MODELS'; openMenu?: boolean }
+  | { type: 'GEMINI_WEB_SELECT_MODEL'; modelName: string }
+  | { type: 'GEMINI_WEB_SELECT_TOOLS'; tools: WebToolMode[] }
+  | { type: 'GEMINI_WEB_OPEN_DRIVE' }
   | {
       type: 'GEMINI_WEB_SEND';
       requestId: string;
       prompt: string;
       images?: Array<{ mimeType: string; data: string; name: string }>;
+      files?: Array<{ mimeType: string; data: string; name: string }>;
+      modelName?: string;
+      tools?: WebToolMode[];
       stabilityMs?: number;
     }
   | { type: 'GEMINI_WEB_ABORT'; requestId?: string }

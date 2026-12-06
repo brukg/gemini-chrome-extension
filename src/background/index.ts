@@ -1,4 +1,5 @@
 import { validateConnection } from '../gemini/client';
+import { buildAttachmentsContextBlock } from '../shared/attachments';
 import {
   COMMAND_IDS,
   CONTEXT_MENU_IDS,
@@ -29,10 +30,12 @@ import type {
   ApprovalDecision,
   Attachment,
   BackgroundToPanelEvent,
+  ConsoleLogEntry,
   Conversation,
   ExtensionSettings,
   ExtensionStateSnapshot,
   HumanHandoffRequest,
+  PageSnapshot,
   PanelToBackgroundMessage,
   PendingApproval,
   QueuedPanelAction,
@@ -40,11 +43,14 @@ import type {
   TabInfo,
 } from '../shared/types';
 import { runAgentTurn } from './agent-loop';
-import { detachAllDebuggers, installCdpListeners } from './cdp';
+import { detachAllDebuggers, getCdpLogs, installCdpListeners } from './cdp';
 import {
   ensureGeminiWebSession,
+  listGeminiWebModels,
+  openGeminiDrivePicker,
   openGeminiSignInTab,
   probeExistingWebSession,
+  selectGeminiWebModel,
   startNewGeminiWebChat,
 } from './gemini-web';
 import { createStreamProvider } from './provider';
@@ -270,6 +276,8 @@ async function handleSendMessage(msg: Extract<PanelToBackgroundMessage, { type: 
     msg.attachedTabIds,
     msg.autoAttachPageContext
   );
+  const attachmentsBlock = buildAttachmentsContextBlock(msg.attachments);
+  const combinedContext = [promptContext, attachmentsBlock].filter(Boolean).join('\n\n');
 
   broadcast({
     type: 'RUN_STARTED',
@@ -279,8 +287,12 @@ async function handleSendMessage(msg: Extract<PanelToBackgroundMessage, { type: 
   });
 
   try {
-    const streamProvider = createStreamProvider(effectiveSettings, conversation.id, (status) => {
-      broadcast({ type: 'WEB_SESSION_UPDATED', status });
+    const streamProvider = createStreamProvider(effectiveSettings, conversation.id, {
+      webModel: msg.webModel || effectiveSettings.webModel,
+      activeTools: msg.activeTools,
+      onWebStatusChange: (status) => {
+        broadcast({ type: 'WEB_SESSION_UPDATED', status });
+      },
     });
 
     const finalConv = await runAgentTurn(
@@ -356,7 +368,7 @@ async function handleSendMessage(msg: Extract<PanelToBackgroundMessage, { type: 
         conversation,
         userText: msg.text,
         attachments: msg.attachments,
-        pageContextPrompt: promptContext || undefined,
+        pageContextPrompt: combinedContext || undefined,
         mode: msg.mode,
         model: msg.model,
         settings: effectiveSettings,
@@ -418,6 +430,177 @@ async function handlePanelMessage(
       abortCurrentRun();
       const settings = await getSettings();
       await startNewGeminiWebChat(settings.geminiWebUrl);
+      break;
+    }
+
+    case 'LIST_WEB_MODELS': {
+      const settings = await getSettings();
+      const result = await listGeminiWebModels(settings.geminiWebUrl, msg.openMenu !== false);
+      broadcast({ type: 'WEB_SESSION_UPDATED', status: result.status });
+      broadcast({
+        type: 'WEB_MODELS_UPDATED',
+        currentModel: result.currentModel,
+        models: result.models,
+      });
+      if (result.currentModel && result.currentModel !== settings.webModel) {
+        const updated = await saveSettings({ webModel: result.currentModel });
+        currentSettingsCache = updated;
+        broadcast({ type: 'SETTINGS_UPDATED', settings: updated });
+      }
+      break;
+    }
+
+    case 'SELECT_WEB_MODEL': {
+      const settings = await getSettings();
+      const result = await selectGeminiWebModel(settings.geminiWebUrl, msg.modelName);
+      const updated = await saveSettings({ webModel: result.currentModel || msg.modelName });
+      currentSettingsCache = updated;
+      broadcast({ type: 'SETTINGS_UPDATED', settings: updated });
+      broadcast({ type: 'WEB_SESSION_UPDATED', status: result.status });
+      broadcast({
+        type: 'WEB_MODELS_UPDATED',
+        currentModel: result.currentModel,
+        models: result.models,
+      });
+      break;
+    }
+
+    case 'OPEN_GEMINI_DRIVE_PICKER': {
+      const settings = await getSettings();
+      await openGeminiDrivePicker(settings.geminiWebUrl);
+      break;
+    }
+
+    case 'ATTACH_CURRENT_PAGE': {
+      const tab = await getTargetTab(msg.tabId);
+      if (!tab || tab.restricted) return;
+      const page = await sendToContent<{ text: string; url: string; title: string }>(tab.id, {
+        type: 'GET_PAGE_TEXT',
+        limit: 16000,
+      });
+      port.postMessage({
+        type: 'ATTACHMENT_ADDED',
+        attachment: {
+          id: createId('att'),
+          kind: 'file',
+          name: `Page: ${(page.title || tab.title).slice(0, 42)}`,
+          textContent: page.text,
+          meta: `${page.text.length.toLocaleString()} chars`,
+          url: page.url,
+        },
+      } satisfies BackgroundToPanelEvent);
+      break;
+    }
+
+    case 'ATTACH_SELECTION': {
+      const tab = await getTargetTab(msg.tabId);
+      if (!tab || tab.restricted) return;
+      const sel = await sendToContent<{ selectedText: string }>(tab.id, {
+        type: 'GET_SELECTION',
+      });
+      if (!sel.selectedText?.trim()) return;
+      port.postMessage({
+        type: 'ATTACHMENT_ADDED',
+        attachment: {
+          id: createId('att'),
+          kind: 'selection',
+          name: `Selection (${sel.selectedText.trim().length} chars)`,
+          textContent: sel.selectedText.trim(),
+          meta: tab.title.slice(0, 30),
+          url: tab.url,
+        },
+      } satisfies BackgroundToPanelEvent);
+      break;
+    }
+
+    case 'ATTACH_CONSOLE_LOGS': {
+      const tab = await getTargetTab(msg.tabId);
+      if (!tab || tab.restricted) return;
+      const settings = await getSettings();
+      const contentRes = await sendToContent<{ logs: ConsoleLogEntry[] }>(tab.id, {
+        type: 'GET_CONSOLE_LOGS',
+      }).catch(() => ({ logs: [] as ConsoleLogEntry[] }));
+      const cdpLogs = settings.enableCdp ? getCdpLogs(tab.id) : [];
+      const combined = [...contentRes.logs, ...cdpLogs].sort((a, b) => a.timestamp - b.timestamp);
+      const formatted =
+        combined.length > 0
+          ? combined
+              .map((l) => `[${l.level.toUpperCase()} · ${l.source}] ${l.text}`)
+              .join('\n')
+          : 'No console warnings or errors recorded on this page yet.';
+      port.postMessage({
+        type: 'ATTACHMENT_ADDED',
+        attachment: {
+          id: createId('att'),
+          kind: 'console',
+          name: `Console (${combined.length} logs)`,
+          textContent: formatted,
+          meta: `${combined.length} entries`,
+          url: tab.url,
+        },
+      } satisfies BackgroundToPanelEvent);
+      break;
+    }
+
+    case 'ATTACH_YOUTUBE_TRANSCRIPT': {
+      const tab = await getTargetTab(msg.tabId);
+      if (!tab || tab.restricted) return;
+      const yt = await sendToContent<{
+        title: string;
+        channel: string;
+        url: string;
+        transcript: string;
+      }>(tab.id, { type: 'GET_YOUTUBE_TRANSCRIPT' });
+      port.postMessage({
+        type: 'ATTACHMENT_ADDED',
+        attachment: {
+          id: createId('att'),
+          kind: 'youtube',
+          name: `YT: ${(yt.title || tab.title).slice(0, 38)}`,
+          textContent: yt.transcript,
+          meta: yt.channel || 'Transcript',
+          url: yt.url,
+        },
+      } satisfies BackgroundToPanelEvent);
+      break;
+    }
+
+    case 'CAPTURE_ANNOTATED_SCREENSHOT': {
+      const tab = await getTargetTab(msg.tabId);
+      if (!tab || tab.restricted) return;
+      const settings = await getSettings();
+      let items: Array<{ ref: string; rect: { x: number; y: number; width: number; height: number } }> = [];
+      try {
+        const snap = await sendToContent<PageSnapshot>(tab.id, { type: 'SNAPSHOT_DOM', maxElements: 80 });
+        items = snap.elements.map((e) => ({ ref: e.ref, rect: e.rect }));
+        await sendToContent(tab.id, { type: 'SET_ANNOTATIONS', visible: true, items });
+        await new Promise((r) => setTimeout(r, 60));
+      } catch {
+        // capture clean screenshot fallback
+      }
+      try {
+        const shot = await captureTabScreenshot(tab.id, { enableCdp: settings.enableCdp });
+        port.postMessage({
+          type: 'SCREENSHOT_CAPTURED',
+          attachment: {
+            id: createId('att'),
+            kind: 'image',
+            name: `Annotated (${items.length} refs).jpg`,
+            mimeType: shot.mimeType,
+            data: shot.data,
+            previewDataUrl: shot.previewDataUrl,
+          },
+        } satisfies BackgroundToPanelEvent);
+      } finally {
+        await sendToContent(tab.id, { type: 'SET_ANNOTATIONS', visible: false }).catch(() => {});
+      }
+      break;
+    }
+
+    case 'SEEK_YOUTUBE_VIDEO': {
+      const tab = await getTargetTab(msg.tabId);
+      if (!tab || tab.restricted) return;
+      await sendToContent(tab.id, { type: 'SEEK_YOUTUBE', seconds: msg.seconds }).catch(() => {});
       break;
     }
 
@@ -739,10 +922,42 @@ function setupLifecycleListeners(): void {
     void broadcastTabsChanged();
   });
 
-  chrome.runtime.onMessage.addListener((message, _sender, _sendResponse) => {
+  chrome.runtime.onMessage.addListener((message, sender, _sendResponse) => {
     if (!message || typeof message !== 'object') return false;
     if (message.type === 'ABORT_RUN_FROM_PAGE') {
       abortCurrentRun();
+    } else if (message.type === 'SELECTION_TOOLBAR_ACTION') {
+      const action = String(message.action || 'ask');
+      const text = String(message.text || '').trim();
+      const title = String(message.title || '');
+      if (text) {
+        const winId = sender.tab?.windowId;
+        if (winId && chrome.sidePanel?.open) {
+          void chrome.sidePanel.open({ windowId: winId }).catch(() => {});
+        }
+        let prompt = `Regarding this text from "${title}":\n\n> ${text}\n\n`;
+        let autoSend = false;
+        if (action === 'explain') {
+          prompt = `Explain this clearly:\n\n> ${text}`;
+          autoSend = true;
+        } else if (action === 'summarize') {
+          prompt = `Summarize this concisely:\n\n> ${text}`;
+          autoSend = true;
+        } else if (action === 'translate') {
+          prompt = `Translate this into clear natural English (or explain its meaning if already in English):\n\n> ${text}`;
+          autoSend = true;
+        } else if (action === 'rewrite') {
+          prompt = `Rewrite this to be clearer, sharper, and more polished:\n\n> ${text}`;
+          autoSend = true;
+        }
+        void setQueuedAction({
+          id: createId('queue'),
+          prompt,
+          autoSend,
+          mode: 'ask',
+          createdAt: Date.now(),
+        });
+      }
     } else if (message.type === 'RECORDING_STEPS_UPDATED') {
       recordingState = {
         ...recordingState,

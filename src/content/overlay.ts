@@ -190,6 +190,10 @@ function ensureOverlay(): ShadowRoot {
   return shadowRoot;
 }
 
+export function ensureOverlayRoot(): ShadowRoot {
+  return ensureOverlay();
+}
+
 export function setAgentActiveOverlay(active: boolean, statusText?: string): void {
   if (typeof document === 'undefined') return;
   if (!active && !shadowRoot) return;

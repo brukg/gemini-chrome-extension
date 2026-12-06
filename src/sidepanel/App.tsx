@@ -39,11 +39,22 @@ export function App() {
       <Header
         authProvider={agent.settings.authProvider}
         webSession={agent.webSession}
+        webModel={agent.webModel}
+        webModels={agent.webModels}
         mode={agent.mode}
         onModeChange={agent.setMode}
         model={agent.model}
         models={agent.availableModels}
+        thinkingLevel={agent.settings.thinkingLevel}
         onModelChange={agent.setModel}
+        onSelectWebModel={agent.selectWebModel}
+        onRefreshWebModels={agent.refreshWebModels}
+        onSelectThinkingLevel={(thinkingLevel) =>
+          agent.post({ type: 'UPDATE_SETTINGS', settings: { thinkingLevel } })
+        }
+        onSwitchProvider={(authProvider) =>
+          agent.post({ type: 'UPDATE_SETTINGS', settings: { authProvider } })
+        }
         activeDrawer={activeDrawer}
         onSelectDrawer={setActiveDrawer}
         onNewChat={agent.newChat}
@@ -64,6 +75,7 @@ export function App() {
             }
             onCaptureScreenshot={() => agent.post({ type: 'CAPTURE_SCREENSHOT' })}
             onStartRegionSnip={() => agent.post({ type: 'START_REGION_SNIP' })}
+            onAttachYouTubeTranscript={() => agent.post({ type: 'ATTACH_YOUTUBE_TRANSCRIPT' })}
             onGroupAttachedTabs={(tabIds) => agent.post({ type: 'GROUP_TABS', tabIds })}
           />
 
@@ -105,7 +117,9 @@ export function App() {
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => agent.post({ type: 'UPDATE_SETTINGS', settings: { authProvider: 'web' } })}
+                  onClick={() =>
+                    agent.post({ type: 'UPDATE_SETTINGS', settings: { authProvider: 'web' } })
+                  }
                   className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-semibold cursor-pointer"
                 >
                   Use Signed-in Gemini Web (No API Key)
@@ -127,6 +141,9 @@ export function App() {
             activeTab={agent.activeTab}
             shortcuts={agent.shortcuts}
             onQuickPrompt={(prompt, mode) => agent.sendMessage(prompt, mode)}
+            onRegenerate={agent.regenerateLastResponse}
+            onEditPrompt={(txt) => agent.setComposerText(txt)}
+            onSeekYouTube={(seconds) => agent.post({ type: 'SEEK_YOUTUBE_VIDEO', seconds })}
           />
 
           <ApprovalBanner
@@ -137,6 +154,8 @@ export function App() {
           />
 
           <Composer
+            authProvider={agent.settings.authProvider}
+            activeTab={agent.activeTab}
             text={agent.composerText}
             onTextChange={agent.setComposerText}
             attachments={agent.attachments}
@@ -154,6 +173,8 @@ export function App() {
             onRemoveAttachedTab={(tabId) =>
               agent.setAttachedTabIds((prev) => prev.filter((id) => id !== tabId))
             }
+            activeTools={agent.activeTools}
+            onToggleToolMode={agent.toggleToolMode}
             permissionMode={agent.permissionMode}
             onPermissionModeChange={agent.setPermissionMode}
             shortcuts={agent.shortcuts}
@@ -161,6 +182,16 @@ export function App() {
             recording={agent.recording}
             onStartRecording={() => agent.post({ type: 'START_RECORDING' })}
             onStopRecording={() => agent.post({ type: 'STOP_RECORDING' })}
+            onOpenDrivePicker={() => agent.post({ type: 'OPEN_GEMINI_DRIVE_PICKER' })}
+            onAttachCurrentPage={() => agent.post({ type: 'ATTACH_CURRENT_PAGE' })}
+            onAttachSelection={() => agent.post({ type: 'ATTACH_SELECTION' })}
+            onCaptureScreenshot={() => agent.post({ type: 'CAPTURE_SCREENSHOT' })}
+            onCaptureAnnotatedScreenshot={() =>
+              agent.post({ type: 'CAPTURE_ANNOTATED_SCREENSHOT' })
+            }
+            onStartRegionSnip={() => agent.post({ type: 'START_REGION_SNIP' })}
+            onAttachConsoleLogs={() => agent.post({ type: 'ATTACH_CONSOLE_LOGS' })}
+            onAttachYouTubeTranscript={() => agent.post({ type: 'ATTACH_YOUTUBE_TRANSCRIPT' })}
             onSend={() => agent.sendMessage()}
             onAbort={agent.abortRun}
           />
@@ -175,7 +206,9 @@ export function App() {
             agent.setActiveConversationId(id);
             setActiveDrawer('chat');
           }}
-          onDeleteConversation={(id) => agent.post({ type: 'DELETE_CONVERSATION', conversationId: id })}
+          onDeleteConversation={(id) =>
+            agent.post({ type: 'DELETE_CONVERSATION', conversationId: id })
+          }
         />
       )}
 

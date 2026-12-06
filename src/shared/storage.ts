@@ -20,6 +20,7 @@ export const DEFAULT_GEMINI_WEB_URL = 'https://gemini.google.com/app';
 export const DEFAULT_SETTINGS: ExtensionSettings = {
   authProvider: 'web',
   geminiWebUrl: DEFAULT_GEMINI_WEB_URL,
+  webModel: 'Fast',
   apiKey: '',
   baseUrl: DEFAULT_BASE_URL,
   model: DEFAULT_MODEL_ID,
@@ -30,11 +31,13 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   defaultMode: 'agent',
   enableCdp: false,
   autoAttachPageContext: true,
+  floatingSelectionToolbar: true,
   maxSteps: 25,
   theme: 'system',
   sitePermissions: {},
   blockedDomains: [],
   systemInstructions: '',
+  memories: [],
 };
 
 export const BUILTIN_SHORTCUTS: WorkflowShortcut[] = [
@@ -127,6 +130,7 @@ export async function getSettings(): Promise<ExtensionSettings> {
     blockedDomains: Array.isArray(saved.blockedDomains) ? saved.blockedDomains : [],
     customModels: Array.isArray(saved.customModels) ? saved.customModels : [],
     fetchedModels: Array.isArray(saved.fetchedModels) ? saved.fetchedModels : [],
+    memories: Array.isArray(saved.memories) ? saved.memories : [],
   };
 }
 
@@ -139,6 +143,7 @@ export async function saveSettings(partial: Partial<ExtensionSettings>): Promise
     blockedDomains: partial.blockedDomains ?? current.blockedDomains,
     customModels: partial.customModels ?? current.customModels,
     fetchedModels: partial.fetchedModels ?? current.fetchedModels,
+    memories: partial.memories ?? current.memories,
   };
   await storageSet(STORAGE_KEYS.SETTINGS, next);
   return next;

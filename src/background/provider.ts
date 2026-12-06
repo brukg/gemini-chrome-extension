@@ -5,13 +5,17 @@ import {
   type StreamGenerateParams,
   type StreamGenerateResult,
 } from '../gemini/client';
-import type { ExtensionSettings, WebSessionStatus } from '../shared/types';
+import type { ExtensionSettings, WebSessionStatus, WebToolMode } from '../shared/types';
 import { streamViaGeminiWeb } from './gemini-web';
 
 export function createStreamProvider(
   settings: ExtensionSettings,
   conversationId: string,
-  onWebStatusChange?: (status: WebSessionStatus) => void
+  opts: {
+    webModel?: string;
+    activeTools?: WebToolMode[];
+    onWebStatusChange?: (status: WebSessionStatus) => void;
+  } = {}
 ): (
   params: StreamGenerateParams,
   callbacks: StreamGenerateCallbacks,
@@ -31,7 +35,9 @@ export function createStreamProvider(
       {
         conversationId,
         geminiWebUrl: settings.geminiWebUrl,
-        onStatusChange: onWebStatusChange,
+        webModel: opts.webModel || settings.webModel,
+        activeTools: opts.activeTools,
+        onStatusChange: opts.onWebStatusChange,
       },
       params,
       callbacks,

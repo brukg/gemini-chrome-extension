@@ -1,4 +1,5 @@
-import type { AgentMode, GeminiFunctionDeclaration, TabInfo } from '../shared/types';
+import { formatMemoriesPrompt } from '../shared/attachments';
+import type { AgentMode, GeminiFunctionDeclaration, MemoryFact, TabInfo } from '../shared/types';
 
 export const ALL_TOOL_DECLARATIONS: GeminiFunctionDeclaration[] = [
   {
@@ -103,6 +104,15 @@ export const ALL_TOOL_DECLARATIONS: GeminiFunctionDeclaration[] = [
           description: 'Maximum nodes to return (default 200).',
         },
       },
+    },
+  },
+  {
+    name: 'get_youtube_transcript',
+    description:
+      'Extract timestamped captions/transcript and video metadata when the active tab is a YouTube watch page.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {},
     },
   },
   {
@@ -369,6 +379,7 @@ export function buildSystemPrompt(opts: {
   activeTab: TabInfo | null;
   attachedTabs: TabInfo[];
   customInstructions?: string;
+  memories?: MemoryFact[];
 }): string {
   const lines: string[] = [
     'You are Gemini in Chrome, an expert browser assistant and web automation agent running in the user\'s Chrome Side Panel.',
@@ -408,6 +419,11 @@ export function buildSystemPrompt(opts: {
     );
   }
 
+  const memBlock = formatMemoriesPrompt(opts.memories ?? []);
+  if (memBlock) {
+    lines.push('', memBlock);
+  }
+
   if (opts.customInstructions?.trim()) {
     lines.push('', 'USER CUSTOM INSTRUCTIONS:', opts.customInstructions.trim());
   }
@@ -431,6 +447,8 @@ export function formatToolStepLabel(toolName: string, args: Record<string, unkno
       return 'Checking console logs';
     case 'get_accessibility_tree':
       return 'Inspecting accessibility tree';
+    case 'get_youtube_transcript':
+      return 'Extracting YouTube transcript';
     case 'click_element':
       return args.ref
         ? `Clicking [${String(args.ref)}]`

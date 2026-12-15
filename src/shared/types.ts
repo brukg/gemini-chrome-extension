@@ -12,6 +12,7 @@ export interface WebChatMetadata {
   rid: string;
   rcid: string;
   contextStr?: string;
+  turnIndex?: number;
 }
 
 export interface WebModelOption {

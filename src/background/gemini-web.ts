@@ -6,6 +6,7 @@ import type {
 import {
   buildBatchExecuteRequest,
   buildStreamGenerateRequest,
+  computeSapisidHash,
   DEFAULT_GEMINI_LANGUAGE,
   DEFAULT_GEMINI_PUSH_ID,
   extractJsonFrames,
@@ -60,6 +61,7 @@ interface CachedWebSession {
   sessionId?: string;
   language: string;
   pushId: string;
+  pctx?: string;
   clientSessionUuid: string;
   reqId: number;
   fetchedAt: number;
@@ -67,7 +69,7 @@ interface CachedWebSession {
 }
 
 let cachedSession: CachedWebSession | null = null;
-let dnrConfiguredForHost: string | null = null;
+let dnrConfiguredForReferer: string | null = null;
 let lastWebStatus: WebSessionStatus = {
   state: 'unknown',
   availableModels: DEFAULT_WEB_MODELS,
@@ -75,7 +77,7 @@ let lastWebStatus: WebSessionStatus = {
 
 export function __resetWebClientStateForTests(): void {
   cachedSession = null;
-  dnrConfiguredForHost = null;
+  dnrConfiguredForReferer = null;
   lastWebStatus = { state: 'unknown', availableModels: DEFAULT_WEB_MODELS };
 }
 
@@ -83,17 +85,15 @@ export function getLastWebSessionStatus(): WebSessionStatus {
   return lastWebStatus;
 }
 
-function createUuidUpper(): string {
+function createUuidLower(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID().toUpperCase();
+    return crypto.randomUUID().toLowerCase();
   }
-  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'
-    .replace(/[xy]/g, (c) => {
-      const r = (Math.random() * 16) | 0;
-      const v = c === 'x' ? r : (r & 0x3) | 0x8;
-      return v.toString(16);
-    })
-    .toUpperCase();
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
 }
 
 function nextReqId(session: CachedWebSession): number {
@@ -121,7 +121,7 @@ export async function ensureGeminiDnrRules(
     // keep default
   }
 
-  if (dnrConfiguredForHost === geminiHost) {
+  if (dnrConfiguredForReferer === endpoints.refererUrl) {
     return;
   }
 
@@ -145,7 +145,7 @@ export async function ensureGeminiDnrRules(
           {
             header: 'Referer',
             operation: 'set' as chrome.declarativeNetRequest.HeaderOperation,
-            value: `${endpoints.origin}/`,
+            value: endpoints.refererUrl,
           },
         ],
       },
@@ -179,23 +179,66 @@ export async function ensureGeminiDnrRules(
         resourceTypes,
       },
     },
+    {
+      id: DNR_RULE_ID_BASE + 2,
+      priority: 1,
+      action: {
+        type: 'modifyHeaders' as chrome.declarativeNetRequest.RuleActionType,
+        requestHeaders: [
+          {
+            header: 'Origin',
+            operation: 'set' as chrome.declarativeNetRequest.HeaderOperation,
+            value: endpoints.origin,
+          },
+          {
+            header: 'Referer',
+            operation: 'set' as chrome.declarativeNetRequest.HeaderOperation,
+            value: `${endpoints.origin}/`,
+          },
+        ],
+      },
+      condition: {
+        initiatorDomains: [chrome.runtime.id],
+        urlFilter: '||push.clients6.google.com/',
+        resourceTypes,
+      },
+    },
   ];
 
   try {
     await chrome.declarativeNetRequest.updateSessionRules({
-      removeRuleIds: [DNR_RULE_ID_BASE, DNR_RULE_ID_BASE + 1],
+      removeRuleIds: [DNR_RULE_ID_BASE, DNR_RULE_ID_BASE + 1, DNR_RULE_ID_BASE + 2],
       addRules: rules,
     });
-    dnrConfiguredForHost = geminiHost;
+    dnrConfiguredForReferer = endpoints.refererUrl;
   } catch {
     // Safe fallback if DNR rules cannot be registered in current context
   }
+}
+
+async function getAuthHeaderForOrigin(origin: string): Promise<string | undefined> {
+  if (typeof chrome === 'undefined' || !chrome.cookies?.get) {
+    return undefined;
+  }
+  for (const name of ['SAPISID', '__Secure-3PAPISID']) {
+    try {
+      const cookie = await chrome.cookies.get({ url: origin, name });
+      if (cookie?.value) {
+        const hash = await computeSapisidHash(cookie.value, origin);
+        if (hash) return hash;
+      }
+    } catch {
+      // Ignore cookie read errors in restricted contexts
+    }
+  }
+  return undefined;
 }
 
 async function fetchUserStatusModels(
   session: CachedWebSession,
   signal?: AbortSignal
 ): Promise<{ unauthenticated: boolean; models: WebModelOption[] }> {
+  const authHeader = await getAuthHeaderForOrigin(session.endpoints.origin);
   const req = buildBatchExecuteRequest({
     endpoints: session.endpoints,
     rpcId: 'otAQ7b',
@@ -206,6 +249,7 @@ async function fetchUserStatusModels(
     language: session.language,
     reqId: nextReqId(session),
     clientSessionUuid: session.clientSessionUuid,
+    authHeader,
   });
 
   const res = await fetch(req.url, {
@@ -263,7 +307,8 @@ async function initGeminiWebSession(
   }
 
   const html = await res.text();
-  const parsed = parseInitPageHtml(html, res.url || endpoints.initUrl);
+  const finalUrl = res.url || endpoints.initUrl;
+  const parsed = parseInitPageHtml(html, finalUrl);
 
   if (!parsed.signedIn || !parsed.accessToken) {
     cachedSession = null;
@@ -276,15 +321,29 @@ async function initGeminiWebSession(
     return null;
   }
 
+  let resolvedEndpoints = endpoints;
+  if (res.url) {
+    try {
+      const redirected = new URL(res.url);
+      if (redirected.origin === endpoints.origin) {
+        resolvedEndpoints = resolveGeminiEndpoints(res.url);
+        await ensureGeminiDnrRules(res.url);
+      }
+    } catch {
+      // keep initial endpoints
+    }
+  }
+
   const session: CachedWebSession = {
     geminiWebUrl,
-    endpoints,
+    endpoints: resolvedEndpoints,
     accessToken: parsed.accessToken,
     buildLabel: parsed.buildLabel,
     sessionId: parsed.sessionId,
     language: parsed.language || DEFAULT_GEMINI_LANGUAGE,
     pushId: parsed.pushId || DEFAULT_GEMINI_PUSH_ID,
-    clientSessionUuid: cachedSession?.clientSessionUuid || createUuidUpper(),
+    pctx: parsed.pctx,
+    clientSessionUuid: cachedSession?.clientSessionUuid || createUuidLower(),
     reqId: cachedSession?.reqId ?? Math.floor(10000 + Math.random() * 80000),
     fetchedAt: now,
     models: DEFAULT_WEB_MODELS,
@@ -460,10 +519,69 @@ async function uploadFileToGeminiWeb(
   session: CachedWebSession,
   file: { mimeType: string; data: string; name: string },
   signal?: AbortSignal
-): Promise<{ uploadId: string; fileName: string }> {
-  const formData = new FormData();
+): Promise<{ uploadId: string; fileName: string; mimeType: string }> {
   const blob = base64ToBlob(file.data, file.mimeType);
-  const fileName = file.name || 'attachment.bin';
+  const fileName = (file.name || 'attachment.bin').replace(/[\r\n]/g, '').trim() || 'attachment.bin';
+  const mimeType = file.mimeType || 'application/octet-stream';
+
+  if (session.endpoints.origin === 'https://gemini.google.com') {
+    const baseHeaders: Record<string, string> = {
+      'X-Tenant-Id': 'bard-storage',
+      'Push-ID': session.pushId,
+    };
+    if (session.pctx) {
+      baseHeaders['X-Client-Pctx'] = session.pctx;
+    }
+
+    const startRes = await fetch(session.endpoints.uploadUrl, {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        ...baseHeaders,
+        'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+        'X-Goog-Upload-Command': 'start',
+        'X-Goog-Upload-Protocol': 'resumable',
+        'X-Goog-Upload-Header-Content-Length': String(blob.size),
+        'X-Goog-Upload-Header-Content-Type': mimeType,
+      },
+      body: `File name: ${fileName}`,
+      signal,
+    });
+
+    if (!startRes.ok) {
+      throw new Error(`Failed to initialize upload for "${fileName}" (HTTP ${startRes.status}).`);
+    }
+
+    const putUrl = startRes.headers.get('x-goog-upload-url');
+    if (!putUrl) {
+      throw new Error(`Missing x-goog-upload-url for "${fileName}".`);
+    }
+
+    const finRes = await fetch(putUrl, {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        ...baseHeaders,
+        'Content-Type': mimeType,
+        'X-Goog-Upload-Command': 'upload, finalize',
+        'X-Goog-Upload-Offset': '0',
+      },
+      body: blob,
+      signal,
+    });
+
+    if (!finRes.ok) {
+      throw new Error(`Failed to finalize upload for "${fileName}" (HTTP ${finRes.status}).`);
+    }
+
+    const uploadId = (await finRes.text()).trim();
+    if (!uploadId.startsWith('/')) {
+      throw new Error(`Invalid upload identifier returned for "${fileName}".`);
+    }
+    return { uploadId, fileName, mimeType };
+  }
+
+  const formData = new FormData();
   formData.append('file', blob, fileName);
 
   const res = await fetch(session.endpoints.uploadUrl, {
@@ -486,7 +604,7 @@ async function uploadFileToGeminiWeb(
     throw new Error(`Empty upload identifier returned for "${fileName}".`);
   }
 
-  return { uploadId, fileName };
+  return { uploadId, fileName, mimeType };
 }
 
 function buildWebPromptForTurn(
@@ -570,7 +688,7 @@ function buildWebPromptForTurn(
 class RetryableStreamError extends Error {
   constructor(
     message: string,
-    public readonly kind: 'auth' | 'model_header' | 'transient'
+    public readonly kind: 'auth' | 'model_header' | 'workspace_compat' | 'session_or_transient'
   ) {
     super(message);
   }
@@ -579,9 +697,10 @@ class RetryableStreamError extends Error {
 async function executeStreamAttempt(opts: {
   session: CachedWebSession;
   prompt: string;
-  uploadedFiles: Array<{ uploadId: string; fileName: string }>;
+  uploadedFiles: Array<{ uploadId: string; fileName: string; mimeType?: string }>;
   existingMetadata?: WebChatMetadata;
   model: WebModelOption | null;
+  workspaceCompat?: boolean;
   activeTools?: WebToolMode[];
   hasTools: boolean;
   callbacks: StreamGenerateCallbacks;
@@ -597,6 +716,7 @@ async function executeStreamAttempt(opts: {
   const extendedThinking =
     Boolean(opts.model?.name.toLowerCase().includes('thinking')) ||
     Boolean(opts.model?.id.toLowerCase().includes('thinking'));
+  const authHeader = await getAuthHeaderForOrigin(session.endpoints.origin);
 
   const req = buildStreamGenerateRequest({
     endpoints: session.endpoints,
@@ -610,7 +730,10 @@ async function executeStreamAttempt(opts: {
     language: session.language,
     reqId: nextReqId(session),
     clientSessionUuid: session.clientSessionUuid,
-    requestUuid: createUuidUpper(),
+    modelHeaderUuid: createUuidLower(),
+    requestUuid: createUuidLower(),
+    authHeader,
+    workspaceCompat: opts.workspaceCompat,
     deepResearch,
     extendedThinking,
   });
@@ -637,6 +760,7 @@ async function executeStreamAttempt(opts: {
   let streamedCleanLength = 0;
   let streamedThoughtLength = 0;
   let generatedImages: Array<{ url: string; alt?: string }> = [];
+  let lastErrorCode: number | null = null;
 
   let cid = opts.existingMetadata?.cid || '';
   let rid = opts.existingMetadata?.rid || '';
@@ -649,22 +773,7 @@ async function executeStreamAttempt(opts: {
 
       const errorCode = extractStreamErrorCode(part);
       if (errorCode !== null) {
-        if (errorCode === 1050 || errorCode === 1052) {
-          throw new RetryableStreamError(
-            `Model header rejected by Gemini (code ${errorCode}).`,
-            'model_header'
-          );
-        }
-        if (errorCode === 1013) {
-          throw new RetryableStreamError('Gemini encountered a temporary error (1013).', 'transient');
-        }
-        if (errorCode === 1037) {
-          throw new Error('Gemini usage limit exceeded for this model. Try switching models or waiting.');
-        }
-        if (errorCode === 1060) {
-          throw new Error('Request temporarily blocked by Gemini (error 1060).');
-        }
-        throw new Error(`Gemini returned error code ${errorCode}.`);
+        lastErrorCode = errorCode;
       }
 
       const innerJsonStr = getNestedValue<unknown>(part, [2]);
@@ -755,11 +864,50 @@ async function executeStreamAttempt(opts: {
     processFrames(frames);
   }
 
+  if (!fullText.trim() && !fullThought.trim() && generatedImages.length === 0) {
+    if (lastErrorCode === 1050 || lastErrorCode === 1052) {
+      throw new RetryableStreamError(
+        `Model header rejected by Gemini (code ${lastErrorCode}).`,
+        'model_header'
+      );
+    }
+    if (lastErrorCode === 1061) {
+      throw new RetryableStreamError(
+        'Gemini returned error code 1061 (Workspace compatibility required).',
+        'workspace_compat'
+      );
+    }
+    if (
+      lastErrorCode === 1100 ||
+      lastErrorCode === 1155 ||
+      lastErrorCode === 1013 ||
+      lastErrorCode === null
+    ) {
+      throw new RetryableStreamError(
+        lastErrorCode !== null
+          ? `Gemini returned transient/session error code ${lastErrorCode}.`
+          : 'Gemini returned an empty response.',
+        'session_or_transient'
+      );
+    }
+    if (lastErrorCode === 1037) {
+      throw new Error('Gemini usage limit exceeded for this model. Try switching models or waiting.');
+    }
+    if (lastErrorCode === 1060) {
+      throw new Error('Request temporarily blocked by Gemini (error 1060).');
+    }
+    throw new Error(`Gemini returned error code ${lastErrorCode}.`);
+  }
+
+  const nextTurnIndex = opts.existingMetadata?.cid
+    ? (opts.existingMetadata.turnIndex ?? 1) + 1
+    : 1;
+
   return {
     fullText,
     fullThought,
     generatedImages,
-    metadata: cid ? { cid, rid, rcid, contextStr } : opts.existingMetadata,
+    metadata: cid ? { cid, rid, rcid, contextStr, turnIndex: nextTurnIndex } : opts.existingMetadata,
   };
 }
 
@@ -794,11 +942,13 @@ export async function streamViaGeminiWeb(
     );
   }
 
-  const isFreshThread = !opts.existingWebChatMetadata?.cid;
+  let activeMetadata = opts.existingWebChatMetadata;
+  let workspaceCompat = false;
+  const isFreshThread = !activeMetadata?.cid;
   const { prompt, files } = buildWebPromptForTurn(params, isFreshThread, opts.activeTools);
   const hasTools = Boolean(params.tools && params.tools.length > 0);
 
-  const uploadedFiles: Array<{ uploadId: string; fileName: string }> = [];
+  const uploadedFiles: Array<{ uploadId: string; fileName: string; mimeType?: string }> = [];
   if (files.length > 0) {
     for (const file of files) {
       uploadedFiles.push(await uploadFileToGeminiWeb(session, file, signal));
@@ -818,8 +968,9 @@ export async function streamViaGeminiWeb(
         session,
         prompt,
         uploadedFiles,
-        existingMetadata: opts.existingWebChatMetadata,
+        existingMetadata: activeMetadata,
         model: selectedModel,
+        workspaceCompat,
         activeTools: opts.activeTools,
         hasTools,
         callbacks,
@@ -854,7 +1005,7 @@ export async function streamViaGeminiWeb(
     } catch (err) {
       lastError = err;
       if (err instanceof RetryableStreamError) {
-        if (err.kind === 'auth' && attempt === 0) {
+        if (err.kind === 'auth' && attempt < 2) {
           cachedSession = null;
           const refreshed = await initGeminiWebSession(webUrl, true, signal);
           opts.onStatusChange?.(lastWebStatus);
@@ -870,8 +1021,21 @@ export async function streamViaGeminiWeb(
           selectedModel = null;
           continue;
         }
-        if (err.kind === 'transient') {
-          await new Promise((r) => setTimeout(r, 500));
+        if (err.kind === 'workspace_compat') {
+          workspaceCompat = true;
+          continue;
+        }
+        if (err.kind === 'session_or_transient' && attempt < 2) {
+          cachedSession = null;
+          const refreshed = await initGeminiWebSession(webUrl, true, signal).catch(() => null);
+          if (refreshed) {
+            session = refreshed;
+          }
+          selectedModel = null;
+          if (activeMetadata?.cid) {
+            activeMetadata = undefined;
+          }
+          await new Promise((r) => setTimeout(r, 300));
           continue;
         }
       }

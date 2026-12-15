@@ -63,7 +63,8 @@ Upload:
 | `sidePanel` | Renders the primary assistant UI beside any open webpage inside Chrome's native Side Panel. |
 | `activeTab` | Reads visible content, selections, and screenshots from the tab the user actively invokes the extension on. |
 | `tabs` | Lists open tabs for `@tab` multi-tab context attachment and switches/navigates tabs during user-requested agent tasks. |
-| `declarativeNetRequestWithHostAccess` | Sets `Origin` and `Referer` headers on background extension `fetch` requests to `gemini.google.com` and `content-push.googleapis.com` so signed-in requests work without opening any extra Gemini tabs. |
+| `declarativeNetRequestWithHostAccess` | Sets `Origin` and `Referer` headers on background extension `fetch` requests to `gemini.google.com` and `content-push.googleapis.com` / `push.clients6.google.com` so signed-in requests work without opening any extra Gemini tabs. |
+| `cookies` | Reads `SAPISID` / `__Secure-3PAPISID` strictly for `https://gemini.google.com` to sign background session requests with `SAPISIDHASH`. |
 | `tabGroups` | Organizes related research or workflow tabs into a labeled `Gemini` Chrome tab group when requested by the user. |
 | `scripting` | Dynamically injects the page-inspection content script or user-approved helper scripts when needed after page load. |
 | `storage` | Persists user settings, chat history, custom `/slash` workflows, persistent memory, site permission rules, and scheduled tasks locally in `chrome.storage.local` / `chrome.storage.session`. |

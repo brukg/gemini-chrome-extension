@@ -3,6 +3,7 @@ import {
   buildModelSelectionHeaders,
   buildStreamGenerateRequest,
   computeAccountCapacity,
+  computeSapisidHash,
   extractJsonFrames,
   extractStreamErrorCode,
   GeminiStreamFrameParser,
@@ -22,17 +23,22 @@ function frameLine(payload: unknown): string {
 describe('gemini web-http protocol & parsers', () => {
   it('resolves endpoints for default, multi-account /u/N, and custom URLs', () => {
     const def = resolveGeminiEndpoints('https://gemini.google.com/app');
+    expect(def.authUser).toBe(0);
+    expect(def.refererUrl).toBe('https://gemini.google.com/app');
     expect(def.batchExecUrl).toBe('https://gemini.google.com/_/BardChatUi/data/batchexecute');
     expect(def.streamGenerateUrl).toBe(
       'https://gemini.google.com/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate'
     );
-    expect(def.uploadUrl).toBe('https://content-push.googleapis.com/upload');
+    expect(def.uploadUrl).toBe('https://push.clients6.google.com/upload/');
     expect(def.threadUrlForCid('c_abc123')).toBe('https://gemini.google.com/app/abc123');
 
     const multi = resolveGeminiEndpoints('https://gemini.google.com/u/2/app');
+    expect(multi.authUser).toBe(2);
+    expect(multi.refererUrl).toBe('https://gemini.google.com/u/2/app');
     expect(multi.batchExecUrl).toBe(
       'https://gemini.google.com/u/2/_/BardChatUi/data/batchexecute'
     );
+    expect(multi.uploadUrl).toBe('https://push.clients6.google.com/upload/?authuser=2');
     expect(multi.threadUrlForCid('c_xyz789')).toBe('https://gemini.google.com/u/2/app/xyz789');
 
     const local = resolveGeminiEndpoints('http://127.0.0.1:4321/gemini-web');
@@ -49,7 +55,7 @@ describe('gemini web-http protocol & parsers', () => {
     expect(missing.reason).toBe('missing_access_token');
 
     const valid = parseInitPageHtml(
-      `<script>window.WIZ_global_data = {"SNlM0e":"tok_123","cfb2h":"boq_bard","FdrFJe":"sid_456","TuX5cc":"en-US","qKIAYe":"feeds/custom"};</script>`,
+      `<script>window.WIZ_global_data = {"SNlM0e":"tok_123","cfb2h":"boq_bard","FdrFJe":"sid_456","TuX5cc":"en-US","qKIAYe":"feeds/custom","Ylro7b":"pctx_abc"};</script>`,
       'https://gemini.google.com/app'
     );
     expect(valid).toEqual({
@@ -59,6 +65,7 @@ describe('gemini web-http protocol & parsers', () => {
       sessionId: 'sid_456',
       language: 'en-US',
       pushId: 'feeds/custom',
+      pctx: 'pctx_abc',
     });
   });
 
@@ -107,44 +114,75 @@ describe('gemini web-http protocol & parsers', () => {
 
     const pro = resolveWebModel(status.models, 'pro');
     expect(pro?.id).toBe('e6fa609c3fa255c0');
-    const hdrs = buildModelSelectionHeaders(pro, 'SESSION-UUID', false);
+    const hdrs = buildModelSelectionHeaders(pro, 'model-uuid-1', false);
     expect(hdrs.modelNumber).toBe(3);
-    expect(hdrs.headers['x-goog-ext-525001261-jspb']).toContain('e6fa609c3fa255c0');
-    expect(hdrs.headers['x-goog-ext-525001261-jspb']).toContain('SESSION-UUID');
+    const parsedHeader = JSON.parse(hdrs.headers['x-goog-ext-525001261-jspb']) as unknown[];
+    expect(parsedHeader).toHaveLength(17);
+    expect(parsedHeader[4]).toBe('e6fa609c3fa255c0');
+    expect(parsedHeader[11]).toBe(1);
+    expect(parsedHeader[14]).toBe(3);
+    expect(parsedHeader[15]).toBe(1);
+    expect(parsedHeader[16]).toBe('model-uuid-1');
   });
 
-  it('builds StreamGenerate request with empty metadata for new chats and [cid,rid,rcid] for existing chats', () => {
+  it('computes SAPISIDHASH and builds 99-slot StreamGenerate requests', async () => {
+    const hash = await computeSapisidHash('my_sapisid', 'https://gemini.google.com', 1700000000);
+    expect(hash).toMatch(/^SAPISIDHASH 1700000000_[0-9a-f]{40}$/);
+
     const endpoints = resolveGeminiEndpoints('https://gemini.google.com/app');
 
     const fresh = buildStreamGenerateRequest({
       endpoints,
       prompt: 'Hello fresh',
-      model: null,
+      uploadedFiles: [{ uploadId: '/contrib_service/img1', fileName: 'pic.png', mimeType: 'image/png' }],
+      model: { id: 'e6fa609c3fa255c0', name: 'Pro', modelId: 'e6fa609c3fa255c0', modelNumber: 3 },
       accessToken: 'tok',
       language: 'en',
       reqId: 10000,
       clientSessionUuid: 'S1',
-      requestUuid: 'R1',
+      modelHeaderUuid: 'm-uuid',
+      requestUuid: 'r-uuid',
+      authHeader: hash,
     });
+    expect(fresh.url).not.toContain('f.sid=');
+    expect(fresh.headers.Authorization).toBe(hash);
+    expect(fresh.headers['X-Goog-AuthUser']).toBe('0');
+
     const freshOuter = JSON.parse(fresh.body.get('f.req') || '[]') as [null, string];
     const freshInner = JSON.parse(freshOuter[1]) as unknown[];
-    expect(freshInner[0]).toEqual(['Hello fresh', 0, null, null, null, null, 0]);
+    expect(freshInner).toHaveLength(99);
+    expect(freshInner[0]).toEqual([
+      'Hello fresh',
+      0,
+      null,
+      [[['/contrib_service/img1', 1, null, 'image/png'], 'pic.png', null, null, null, null, null, null, [0]]],
+      null,
+      null,
+      0,
+    ]);
     expect(freshInner[2]).toEqual(['', '', '', null, null, null, null, null, null, '']);
+    expect(freshInner[6]).toEqual([0]);
+    expect(freshInner[17]).toEqual([[0]]);
+    expect(freshInner[49]).toBe(40);
+    expect(freshInner[79]).toBe(3);
 
     const cont = buildStreamGenerateRequest({
       endpoints,
       prompt: 'Follow up',
-      existingMetadata: { cid: 'c_123', rid: 'r_456', rcid: 'rc_789', contextStr: 'ctx_1' },
-      model: null,
+      existingMetadata: { cid: 'c_123', rid: 'r_456', rcid: 'rc_789', contextStr: 'ctx_1', turnIndex: 2 },
+      model: { id: 'e6fa609c3fa255c0', name: 'Pro', modelId: 'e6fa609c3fa255c0', modelNumber: 3 },
       accessToken: 'tok',
       language: 'en',
       reqId: 110000,
       clientSessionUuid: 'S1',
       requestUuid: 'R2',
+      workspaceCompat: true,
     });
     const contOuter = JSON.parse(cont.body.get('f.req') || '[]') as [null, string];
     const contInner = JSON.parse(contOuter[1]) as unknown[];
     expect(contInner[2]).toEqual(['c_123', 'r_456', 'rc_789', null, null, null, null, null, null, 'ctx_1']);
+    expect(contInner[17]).toEqual([[2]]);
+    expect(contInner[49]).toBe(0);
   });
 
   it('parses candidate text, thoughts, generated images (positional & sparse), and error codes', () => {

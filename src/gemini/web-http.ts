@@ -14,6 +14,8 @@ export interface GeminiEndpoints {
   initUrl: string;
   origin: string;
   accountPrefix: string;
+  authUser: number;
+  refererUrl: string;
   batchExecUrl: string;
   streamGenerateUrl: string;
   uploadUrl: string;
@@ -29,17 +31,26 @@ export function resolveGeminiEndpoints(geminiWebUrl = DEFAULT_GEMINI_WEB_URL): G
   }
 
   const origin = parsed.origin;
-  const accountPrefix = parsed.pathname.match(/^(\/u\/\d+)/)?.[1] ?? '';
+  const accountMatch = parsed.pathname.match(/^(\/u\/(\d+))/);
+  const accountPrefix = accountMatch?.[1] ?? '';
+  const authUser = accountMatch?.[2] ? Number.parseInt(accountMatch[2], 10) : 0;
   const isOfficialGemini = origin === 'https://gemini.google.com';
+
+  const officialUploadUrl =
+    authUser > 0
+      ? `https://push.clients6.google.com/upload/?authuser=${authUser}`
+      : 'https://push.clients6.google.com/upload/';
 
   return {
     initUrl: parsed.toString(),
     origin,
     accountPrefix,
+    authUser,
+    refererUrl: `${origin}${accountPrefix}/app`,
     batchExecUrl: `${origin}${accountPrefix}/_/BardChatUi/data/batchexecute`,
     streamGenerateUrl: `${origin}${accountPrefix}/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate`,
     uploadUrl: isOfficialGemini
-      ? 'https://content-push.googleapis.com/upload'
+      ? officialUploadUrl
       : `${origin}${accountPrefix}/upload`,
     threadUrlForCid: (cid: string) => {
       const cleanCid = cid.replace(/^c_/, '');
@@ -56,6 +67,7 @@ export interface ParsedInitPageResult {
   sessionId?: string;
   language: string;
   pushId: string;
+  pctx?: string;
 }
 
 export function parseInitPageHtml(html: string, finalUrl = ''): ParsedInitPageResult {
@@ -74,6 +86,7 @@ export function parseInitPageHtml(html: string, finalUrl = ''): ParsedInitPageRe
   const sessionId = html.match(/"FdrFJe"\s*:\s*"([^"]+)"/)?.[1];
   const language = html.match(/"TuX5cc"\s*:\s*"([^"]+)"/)?.[1] || DEFAULT_GEMINI_LANGUAGE;
   const pushId = html.match(/"qKIAYe"\s*:\s*"([^"]+)"/)?.[1] || DEFAULT_GEMINI_PUSH_ID;
+  const pctx = html.match(/"Ylro7b"\s*:\s*"([^"]+)"/)?.[1];
 
   if (!accessToken) {
     return {
@@ -83,6 +96,7 @@ export function parseInitPageHtml(html: string, finalUrl = ''): ParsedInitPageRe
       sessionId,
       language,
       pushId,
+      pctx,
     };
   }
 
@@ -93,7 +107,25 @@ export function parseInitPageHtml(html: string, finalUrl = ''): ParsedInitPageRe
     sessionId,
     language,
     pushId,
+    pctx,
   };
+}
+
+export async function computeSapisidHash(
+  sapisid: string,
+  origin: string,
+  timestampSec = Math.floor(Date.now() / 1000)
+): Promise<string | undefined> {
+  if (!sapisid || typeof globalThis.crypto?.subtle?.digest !== 'function') {
+    return undefined;
+  }
+  const input = `${timestampSec} ${sapisid} ${origin}`;
+  const encoded = new TextEncoder().encode(input);
+  const digest = await globalThis.crypto.subtle.digest('SHA-1', encoded);
+  const hex = Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  return `SAPISIDHASH ${timestampSec}_${hex}`;
 }
 
 export function getNestedValue<T = unknown>(
@@ -496,17 +528,19 @@ export function resolveWebModel(
 
 export function buildModelSelectionHeaders(
   model: WebModelOption | null,
-  clientSessionUuid: string,
+  modelHeaderUuid: string,
   extendedThinking = false
 ): { headers: Record<string, string>; modelNumber: number } {
+  const baseHeaders: Record<string, string> = {
+    'x-goog-ext-73010989-jspb': '[0]',
+    'x-goog-ext-73010990-jspb': '[0,0,0]',
+  };
+
   if (!model?.modelId) {
-    return { headers: {}, modelNumber: 1 };
+    return { headers: baseHeaders, modelNumber: 1 };
   }
 
-  const capacity = model.capacity ?? 1;
-  const capacityField = model.capacityField ?? 12;
   const modelNumber = model.modelNumber ?? 1;
-
   const headerArr: unknown[] = [
     1,
     null,
@@ -519,19 +553,18 @@ export function buildModelSelectionHeaders(
     [4, 5, 6, 8],
     null,
     null,
+    1,
+    null,
+    null,
+    modelNumber,
+    extendedThinking ? 2 : 1,
+    modelHeaderUuid,
   ];
-  if (capacityField === 13) {
-    headerArr.push(null, capacity);
-  } else {
-    headerArr.push(capacity);
-  }
-  headerArr.push(null, null, modelNumber, extendedThinking ? 2 : 1, clientSessionUuid);
 
   return {
     headers: {
+      ...baseHeaders,
       [GEMINI_MODEL_HEADER_KEY]: JSON.stringify(headerArr),
-      'x-goog-ext-73010989-jspb': '[0]',
-      'x-goog-ext-73010990-jspb': '[0,0,0]',
     },
     modelNumber,
   };
@@ -548,6 +581,7 @@ export function buildBatchExecuteRequest(opts: {
   reqId: number;
   clientSessionUuid: string;
   sourcePath?: string;
+  authHeader?: string;
 }): { url: string; headers: Record<string, string>; body: URLSearchParams } {
   const url = new URL(opts.endpoints.batchExecUrl);
   url.searchParams.set('rpcids', opts.rpcId);
@@ -582,22 +616,36 @@ export function buildBatchExecuteRequest(opts: {
   body.set('at', opts.accessToken);
   body.set('f.req', JSON.stringify([[[opts.rpcId, opts.payload, null, 'generic']]]));
 
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+    'X-Same-Domain': '1',
+    'X-Goog-AuthUser': String(opts.endpoints.authUser),
+    [GEMINI_MODEL_HEADER_KEY]: batchHeader,
+    'x-goog-ext-73010989-jspb': '[0]',
+  };
+  if (opts.authHeader) {
+    headers.Authorization = opts.authHeader;
+  }
+
   return {
     url: url.toString(),
-    headers: {
-      'Content-Type': 'application/x-www-form-urlencoded;charset=utf-8',
-      'X-Same-Domain': '1',
-      [GEMINI_MODEL_HEADER_KEY]: batchHeader,
-      'x-goog-ext-73010989-jspb': '[0]',
-    },
+    headers,
     body,
   };
+}
+
+function resolveAttachmentKind(mimeType: string): number {
+  const lower = mimeType.toLowerCase();
+  if (lower.startsWith('image/')) return 1;
+  if (lower.startsWith('video/')) return 2;
+  if (lower.startsWith('audio/')) return 4;
+  return 3;
 }
 
 export function buildStreamGenerateRequest(opts: {
   endpoints: GeminiEndpoints;
   prompt: string;
-  uploadedFiles?: Array<{ uploadId: string; fileName: string }>;
+  uploadedFiles?: Array<{ uploadId: string; fileName: string; mimeType?: string }>;
   existingMetadata?: WebChatMetadata;
   model: WebModelOption | null;
   accessToken: string;
@@ -606,25 +654,31 @@ export function buildStreamGenerateRequest(opts: {
   language: string;
   reqId: number;
   clientSessionUuid: string;
+  modelHeaderUuid?: string;
   requestUuid: string;
+  authHeader?: string;
+  workspaceCompat?: boolean;
   deepResearch?: boolean;
   extendedThinking?: boolean;
 }): { url: string; headers: Record<string, string>; body: URLSearchParams } {
   const url = new URL(opts.endpoints.streamGenerateUrl);
+  if (opts.buildLabel) url.searchParams.set('bl', opts.buildLabel);
   url.searchParams.set('hl', opts.language || DEFAULT_GEMINI_LANGUAGE);
   url.searchParams.set('_reqid', String(opts.reqId));
   url.searchParams.set('rt', 'c');
-  if (opts.buildLabel) url.searchParams.set('bl', opts.buildLabel);
-  if (opts.sessionId) url.searchParams.set('f.sid', opts.sessionId);
 
   const reqFileData =
     opts.uploadedFiles && opts.uploadedFiles.length > 0
-      ? opts.uploadedFiles.map((f) => [[f.uploadId], f.fileName])
+      ? opts.uploadedFiles.map((f) => {
+          const mime = f.mimeType || 'application/octet-stream';
+          const kind = resolveAttachmentKind(mime);
+          return [[f.uploadId, kind, null, mime], f.fileName, null, null, null, null, null, null, [0]];
+        })
       : null;
 
   const { headers: modelHeaders, modelNumber } = buildModelSelectionHeaders(
     opts.model,
-    opts.clientSessionUuid,
+    opts.modelHeaderUuid || opts.clientSessionUuid,
     Boolean(opts.extendedThinking)
   );
 
@@ -643,7 +697,10 @@ export function buildStreamGenerateRequest(opts: {
       ]
     : ['', '', '', null, null, null, null, null, null, ''];
 
-  const innerReqList: unknown[] = new Array(81).fill(null);
+  const isMode8 = modelNumber === 8;
+  const turnIdx = opts.existingMetadata?.cid ? (opts.existingMetadata.turnIndex ?? 1) : 0;
+
+  const innerReqList: unknown[] = new Array(99).fill(null);
   innerReqList[0] = [opts.prompt, 0, null, reqFileData, null, null, 0];
   innerReqList[1] = [opts.language || DEFAULT_GEMINI_LANGUAGE];
   innerReqList[2] = chatMetadata;
@@ -651,39 +708,59 @@ export function buildStreamGenerateRequest(opts: {
     innerReqList[3] = `!${opts.requestUuid.replace(/-/g, '')}`;
     innerReqList[4] = opts.requestUuid.replace(/-/g, '');
   }
-  innerReqList[6] = [1];
+  innerReqList[6] = isMode8 ? [1] : [0];
   innerReqList[7] = 1;
   innerReqList[10] = 1;
   innerReqList[11] = 0;
-  innerReqList[17] = [[0]];
+  innerReqList[17] = [[turnIdx]];
   innerReqList[18] = 0;
   innerReqList[27] = 1;
-  innerReqList[30] = [4];
+  innerReqList[30] = isMode8 ? [] : [4];
   innerReqList[41] = [1];
+
   if (opts.deepResearch) {
     innerReqList[49] = 1;
     innerReqList[54] = [[[[[1]]]]];
     innerReqList[55] = [[1]];
+  } else if (modelNumber === 3 || isMode8) {
+    innerReqList[49] = opts.workspaceCompat ? 0 : 40;
   }
+
   innerReqList[53] = 0;
   innerReqList[59] = opts.requestUuid;
   innerReqList[61] = [];
-  innerReqList[68] = 1;
+  innerReqList[68] = isMode8 ? 2 : 1;
   innerReqList[79] = modelNumber;
   innerReqList[80] = opts.extendedThinking ? 2 : 1;
+
+  if (isMode8) {
+    innerReqList[83] = 1;
+    innerReqList[91] = 1;
+    innerReqList[96] = 1;
+    innerReqList[98] = 1;
+  } else {
+    innerReqList[91] = 0;
+    innerReqList[96] = opts.extendedThinking ? 1 : 0;
+  }
 
   const body = new URLSearchParams();
   body.set('at', opts.accessToken);
   body.set('f.req', JSON.stringify([null, JSON.stringify(innerReqList)]));
 
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+    'X-Same-Domain': '1',
+    'X-Goog-AuthUser': String(opts.endpoints.authUser),
+    'x-goog-ext-525005358-jspb': `["${opts.requestUuid}",1]`,
+    ...modelHeaders,
+  };
+  if (opts.authHeader) {
+    headers.Authorization = opts.authHeader;
+  }
+
   return {
     url: url.toString(),
-    headers: {
-      'Content-Type': 'application/x-www-form-urlencoded;charset=utf-8',
-      'X-Same-Domain': '1',
-      'x-goog-ext-525005358-jspb': `["${opts.requestUuid}",1]`,
-      ...modelHeaders,
-    },
+    headers,
     body,
   };
 }

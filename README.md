@@ -4,6 +4,12 @@ An unofficial, open-source Chrome Manifest V3 extension that lets you use **Goog
 
 It uses your already signed-in `gemini.google.com` Google session directly in the background by default (zero extra tabs opened, keeping your existing Gemini tabs untouched), and also supports Chrome Built-in AI (Gemini Nano) or an optional Gemini API key.
 
+## Demo
+
+![Side Panel Agent for Gemini Demo](store-assets/demo-x.gif)
+
+[Watch full 1440×810 HD video (MP4)](store-assets/demo-x.mp4)
+
 ## Highlights
 
 - **Zero API Key & Zero Extra Tabs (Default)**: Connects directly in the background to your signed-in `https://gemini.google.com/app` session with separate per-chat threads.
@@ -22,11 +28,20 @@ It uses your already signed-in `gemini.google.com` Google session directly in th
 - **Persistent Memory, Workflows & Schedules**: Store persistent facts Gemini remembers across tabs, record browser interactions as `/slash` shortcuts, and schedule recurring tasks with `chrome.alarms`.
 - **Safety & Human Control**: `ask` / `auto-safe` / `auto` permission modes, high-risk approval gates, optional `debugger` permission, password redaction (`[REDACTED]`), domain blocklists, and CAPTCHA/login human hand-off pausing.
 
-## Quick Install (Unpacked in Chrome)
+## Install
+
+### Option 1: Quick Install (Pre-Built Release — Recommended, No Node.js Required)
+
+1. Download the latest `side-panel-agent-for-gemini-v*.zip` from [GitHub Releases](https://github.com/brukg/gemini-chrome-extension/releases/latest) and unzip it into a folder.
+2. Open `chrome://extensions` in Google Chrome and enable **Developer mode** (top right).
+3. Click **Load unpacked** and select the unzipped folder.
+4. Make sure you are signed into [gemini.google.com](https://gemini.google.com) in Chrome, then click the **Side Panel Agent for Gemini** toolbar icon or press `Alt+G`.
+
+### Option 2: Build from Source
 
 1. **Clone and build**:
    ```bash
-   git clone <your-repo-url> gemini-chrome-extension
+   git clone https://github.com/brukg/gemini-chrome-extension.git
    cd gemini-chrome-extension
    npm install
    npm run build
@@ -34,8 +49,7 @@ It uses your already signed-in `gemini.google.com` Google session directly in th
 2. **Load into Google Chrome**:
    - Open `chrome://extensions`
    - Enable **Developer mode** (top right)
-   - Click **Load unpacked**
-   - Select the generated `dist/` folder
+   - Click **Load unpacked** and select the generated `dist/` folder
 3. **Start using Gemini in any tab**:
    - Ensure you are signed into [gemini.google.com](https://gemini.google.com) in Chrome
    - Click the **Side Panel Agent for Gemini** toolbar icon or press `Alt+G`
@@ -62,7 +76,7 @@ npm test             # Vitest unit test suite
 npm run build        # Production Vite + esbuild bundle in dist/
 npm run test:e2e     # Real Chromium extension E2E test (under xvfb-run)
 npm run store-assets # Generate Chrome Web Store 1280x800 & 440x280 RGB assets
-npm run package      # Creates release/side-panel-agent-for-gemini-v1.0.0.zip
+npm run package      # Creates release/side-panel-agent-for-gemini-v<version>.zip
 ```
 
 ## License

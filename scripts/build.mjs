@@ -14,7 +14,6 @@ const REQUIRED_OUTPUTS = [
   'manifest.json',
   'background.js',
   'content.js',
-  'gemini-web-bridge.js',
   'sidepanel.html',
   'options.html',
   'icons/icon-16.png',
@@ -58,17 +57,6 @@ async function bundleExtensionScripts() {
   await esbuild.build({
     entryPoints: [path.join(ROOT, 'src', 'content', 'index.ts')],
     outfile: path.join(DIST, 'content.js'),
-    bundle: true,
-    format: 'iife',
-    platform: 'browser',
-    target: 'chrome120',
-    sourcemap: false,
-    minify: false,
-  });
-
-  await esbuild.build({
-    entryPoints: [path.join(ROOT, 'src', 'content', 'gemini-web-bridge.ts')],
-    outfile: path.join(DIST, 'gemini-web-bridge.js'),
     bundle: true,
     format: 'iife',
     platform: 'browser',

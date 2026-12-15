@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { DEFAULT_WEB_MODELS } from '../../background/gemini-web';
 import { SIDEPANEL_PORT_NAME } from '../../shared/messaging';
-import { CURATED_MODELS, mergeModels } from '../../shared/models';
+import { CURATED_MODELS, DEFAULT_WEB_MODELS, mergeModels } from '../../shared/models';
 import { DEFAULT_SETTINGS } from '../../shared/storage';
 import type {
   ActiveRunInfo,

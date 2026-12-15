@@ -21,7 +21,6 @@ The Extension stores the following strictly inside Chrome's local extension stor
 - Optional Gemini API key and custom endpoint URL (if you select API Key mode).
 - Preferences (theme, permission mode, site allow/block overrides, custom instructions, and persistent memory facts you enter).
 - Chat history, recorded workflow `/shortcuts`, and scheduled task configurations.
-- Ephemeral bridge tab state (`chrome.storage.session`, cleared when the browser closes).
 
 You can delete individual conversations, memories, shortcuts, or all extension data at any time from the Extension UI or by removing the Extension in `chrome://extensions`.
 

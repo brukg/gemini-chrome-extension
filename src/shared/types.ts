@@ -7,11 +7,24 @@ export type ActionRisk = 'read' | 'write' | 'high';
 export type SitePermissionOverride = 'auto-safe' | 'blocked';
 export type WebToolMode = 'deep_research' | 'canvas' | 'create_image' | 'guided_learning';
 
+export interface WebChatMetadata {
+  cid: string;
+  rid: string;
+  rcid: string;
+  contextStr?: string;
+}
+
 export interface WebModelOption {
   id: string;
   name: string;
   description?: string;
   active?: boolean;
+  modelId?: string;
+  capacity?: number;
+  capacityField?: number;
+  modelNumber?: number;
+  aliases?: string[];
+  isAvailable?: boolean;
 }
 
 export interface MemoryFact {
@@ -22,7 +35,6 @@ export interface MemoryFact {
 
 export interface WebSessionStatus {
   state: 'unknown' | 'connected' | 'connecting' | 'needs_signin' | 'error';
-  tabId?: number;
   message?: string;
   currentModel?: string;
   availableModels?: WebModelOption[];
@@ -166,6 +178,7 @@ export interface Conversation {
   mode: AgentMode;
   model: string;
   webThreadUrl?: string;
+  webChatMetadata?: WebChatMetadata;
   uiMessages: UIMessage[];
   apiContents: GeminiContent[];
 }
@@ -438,23 +451,4 @@ export interface ContentResponse<T = Record<string, unknown>> {
   data?: T;
   error?: string;
 }
-
-export type GeminiWebRequest =
-  | { type: 'GEMINI_WEB_CHECK' }
-  | { type: 'GEMINI_WEB_LIST_MODELS'; openMenu?: boolean }
-  | { type: 'GEMINI_WEB_SELECT_MODEL'; modelName: string }
-  | { type: 'GEMINI_WEB_SELECT_TOOLS'; tools: WebToolMode[] }
-  | { type: 'GEMINI_WEB_OPEN_DRIVE' }
-  | {
-      type: 'GEMINI_WEB_SEND';
-      requestId: string;
-      prompt: string;
-      images?: Array<{ mimeType: string; data: string; name: string }>;
-      files?: Array<{ mimeType: string; data: string; name: string }>;
-      modelName?: string;
-      tools?: WebToolMode[];
-      stabilityMs?: number;
-    }
-  | { type: 'GEMINI_WEB_ABORT'; requestId?: string }
-  | { type: 'GEMINI_WEB_NEW_CHAT' };
 

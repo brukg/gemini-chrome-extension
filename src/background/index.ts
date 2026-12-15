@@ -45,8 +45,8 @@ import type {
 import { runAgentTurn } from './agent-loop';
 import { detachAllDebuggers, getCdpLogs, installCdpListeners } from './cdp';
 import {
+  ensureGeminiDnrRules,
   ensureGeminiWebSession,
-  handleBridgeTabRemoved,
   listGeminiWebModels,
   openGeminiDrivePicker,
   openGeminiSignInTab,
@@ -290,6 +290,7 @@ async function handleSendMessage(msg: Extract<PanelToBackgroundMessage, { type: 
   try {
     const streamProvider = createStreamProvider(effectiveSettings, conversation.id, {
       existingWebThreadUrl: conversation.webThreadUrl,
+      existingWebChatMetadata: conversation.webChatMetadata,
       webModel: msg.webModel || effectiveSettings.webModel,
       activeTools: msg.activeTools,
       onWebStatusChange: (status) => {
@@ -414,9 +415,10 @@ async function handlePanelMessage(
 
     case 'CHECK_WEB_SESSION': {
       const settings = await getSettings();
-      const status = msg.ensureTab
-        ? await ensureGeminiWebSession(settings.geminiWebUrl)
-        : await probeExistingWebSession(settings.geminiWebUrl);
+      const status = await ensureGeminiWebSession(
+        settings.geminiWebUrl,
+        Boolean(msg.ensureTab)
+      );
       broadcast({ type: 'WEB_SESSION_UPDATED', status });
       break;
     }
@@ -825,10 +827,12 @@ async function handlePanelMessage(
 
 function setupLifecycleListeners(): void {
   installCdpListeners();
+  void ensureGeminiDnrRules();
 
   chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true }).catch(() => {});
 
   chrome.runtime.onInstalled.addListener(() => {
+    void ensureGeminiDnrRules();
     chrome.contextMenus?.removeAll?.(() => {
       chrome.contextMenus.create({
         id: CONTEXT_MENU_IDS.ASK_PAGE,
@@ -920,8 +924,8 @@ function setupLifecycleListeners(): void {
       void broadcastTabsChanged();
     }
   });
-  chrome.tabs.onRemoved.addListener((tabId) => {
-    void handleBridgeTabRemoved(tabId).then(() => broadcastTabsChanged());
+  chrome.tabs.onRemoved.addListener(() => {
+    void broadcastTabsChanged();
   });
 
   chrome.runtime.onMessage.addListener((message, sender, _sendResponse) => {

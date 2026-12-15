@@ -43,7 +43,7 @@ Upload:
   > Side Panel Agent for Gemini is an independent, unofficial Chrome extension (not affiliated with or endorsed by Google LLC) that brings Google Gemini into your Chrome Side Panel across every tab.
   >
   > **Key Features:**
-  > - **Works Out of the Box (No API Key Required)**: Uses your active signed-in Chrome `gemini.google.com` session in a dedicated pinned background tab without disturbing your other tabs, or switch in one click to Chrome Built-in AI (Gemini Nano) or your own Gemini API key.
+  > - **Works Out of the Box (No API Key Required)**: Uses your active signed-in Chrome `gemini.google.com` session directly in the background with zero extra tabs opened, or switch in one click to Chrome Built-in AI (Gemini Nano) or your own Gemini API key.
   > - **Header Model Switcher**: Switch between Fast, Thinking, and Pro (or API models) right from the Side Panel.
   > - **Rich `+` Context & Tools Menu**: Upload images, PDFs, code, and text files; attach page text, selected text, console logs, full/annotated screenshots, region snips, or YouTube transcripts; and toggle Deep Research, Canvas, Create Image, or Guided Learning.
   > - **Autonomous Browser Agent with Safety Gates**: Read page elements, fill forms, click controls, navigate, and organize multi-tab Gemini Tab Groups with step-by-step confirmation prompts (`Ask`, `Auto-safe`, `Full Auto`), domain blocklists, automatic password redaction (`[REDACTED]`), and CAPTCHA human hand-offs.
@@ -62,7 +62,8 @@ Upload:
 | :--- | :--- |
 | `sidePanel` | Renders the primary assistant UI beside any open webpage inside Chrome's native Side Panel. |
 | `activeTab` | Reads visible content, selections, and screenshots from the tab the user actively invokes the extension on. |
-| `tabs` | Lists open tabs for `@tab` multi-tab context attachment, creates/manages the extension's isolated background Gemini session tab, and switches/navigates tabs during user-requested agent tasks. |
+| `tabs` | Lists open tabs for `@tab` multi-tab context attachment and switches/navigates tabs during user-requested agent tasks. |
+| `declarativeNetRequestWithHostAccess` | Sets `Origin` and `Referer` headers on background extension `fetch` requests to `gemini.google.com` and `content-push.googleapis.com` so signed-in requests work without opening any extra Gemini tabs. |
 | `tabGroups` | Organizes related research or workflow tabs into a labeled `Gemini` Chrome tab group when requested by the user. |
 | `scripting` | Dynamically injects the page-inspection content script or user-approved helper scripts when needed after page load. |
 | `storage` | Persists user settings, chat history, custom `/slash` workflows, persistent memory, site permission rules, and scheduled tasks locally in `chrome.storage.local` / `chrome.storage.session`. |

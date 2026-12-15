@@ -1,4 +1,10 @@
-import type { ModelOption } from './types';
+import type { ModelOption, WebModelOption } from './types';
+
+export const DEFAULT_WEB_MODELS: WebModelOption[] = [
+  { id: 'fast', name: 'Fast', description: 'Answers quickly (everyday tasks)' },
+  { id: 'thinking', name: 'Thinking', description: 'Solves complex problems & reasoning' },
+  { id: 'pro', name: 'Pro', description: 'Advanced math, code & deep analysis' },
+];
 
 export const DEFAULT_MODEL_ID = 'gemini-3.8-flash';
 export const DEFAULT_BASE_URL = 'https://generativelanguage.googleapis.com';

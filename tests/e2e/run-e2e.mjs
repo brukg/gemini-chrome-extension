@@ -102,197 +102,138 @@ function startMockServer() {
       return;
     }
 
-    // 2. Signed-in gemini.google.com web UI simulation (with bard-mode-switcher, tools, & isolated threads)
+    // 2. Signed-in gemini.google.com web session HTML + HTTP RPC endpoints (ZERO tab creation!)
+    const framePayload = (payload) => {
+      const json = JSON.stringify(payload);
+      return `)]}'\n\n${json.length + 1}\n${json}\n`;
+    };
+
     if (req.method === 'GET' && url.pathname === '/gemini-web') {
+      const initialThread = url.searchParams.get('thread') || '';
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(`<!doctype html>
 <html>
   <head><title>Gemini (Signed-in Web Session Mock)</title></head>
   <body>
-    <header>
-      <button type="button" aria-label="New chat" id="new-chat">New chat</button>
-      <bard-mode-switcher>
-        <button type="button" id="mode-btn" aria-label="Select model">Fast</button>
-      </bard-mode-switcher>
-      <div class="cdk-overlay-pane" id="model-menu" style="display:none">
-        <button type="button" role="menuitemradio" aria-checked="true" data-model="Fast">Fast<span>Answers quickly</span></button>
-        <button type="button" role="menuitemradio" aria-checked="false" data-model="Thinking">Thinking<span>Solves complex problems</span></button>
-        <button type="button" role="menuitemradio" aria-checked="false" data-model="Pro">Pro<span>Advanced math and code</span></button>
-      </div>
-    </header>
-    <main id="chat-feed"></main>
-    <div id="tools-bar">
-      <button type="button" id="tools-btn" aria-label="Tools">Tools</button>
-      <div id="tools-menu" data-testid="tools-menu" style="display:none">
-        <button type="button" role="menuitem" aria-pressed="false">Deep Research</button>
-        <button type="button" role="menuitem" aria-pressed="false">Canvas</button>
-        <button type="button" role="menuitem" aria-pressed="false">Create image</button>
-      </div>
-    </div>
-    <input type="file" id="web-file-input" multiple />
-    <rich-textarea>
-      <div class="ql-editor ql-blank" contenteditable="true" role="textbox" aria-label="Enter a prompt here"></div>
-    </rich-textarea>
-    <button type="button" class="send-button" aria-label="Send message">Send</button>
+    <main id="chat-feed">${
+      initialThread === 'personal'
+        ? '<model-response><message-content><p>User personal chat — DO NOT TOUCH</p></message-content></model-response>'
+        : ''
+    }</main>
     <script>
-      let cachedApplyRef = 'e3';
-      let currentModel = 'Fast';
-      const feed = document.getElementById('chat-feed');
-      const editor = document.querySelector('.ql-editor');
-      const sendBtn = document.querySelector('.send-button');
-      const newChatBtn = document.getElementById('new-chat');
-      const modeBtn = document.getElementById('mode-btn');
-      const modelMenu = document.getElementById('model-menu');
-      const toolsBtn = document.getElementById('tools-btn');
-      const toolsMenu = document.getElementById('tools-menu');
+      window.WIZ_global_data = {
+        "SNlM0e": "e2e_snlm0e_token",
+        "cfb2h": "boq_assistant-bard-web-server_e2e",
+        "FdrFJe": "e2e_fsid_123",
+        "TuX5cc": "en",
+        "qKIAYe": "feeds/mcudyrk2a4khkz"
+      };
+    </script>
+  </body>
+</html>`);
+      return;
+    }
 
-      const params = new URLSearchParams(location.search);
-      const initialThread = params.get('thread') || '';
-      if (initialThread === 'personal') {
-        const personalMsg = document.createElement('model-response');
-        personalMsg.innerHTML = '<message-content><p>User personal chat — DO NOT TOUCH</p></message-content>';
-        feed.appendChild(personalMsg);
-      } else if (initialThread) {
-        const savedMsg = document.createElement('model-response');
-        savedMsg.innerHTML = '<message-content><p>Restored thread ' + initialThread + '</p></message-content>';
-        feed.appendChild(savedMsg);
-      }
+    if (req.method === 'POST' && url.pathname === '/upload') {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('/contrib_service/e2e_uploaded_notes');
+      return;
+    }
 
-      modeBtn.addEventListener('click', () => {
-        modelMenu.style.display = modelMenu.style.display === 'none' ? 'block' : 'none';
-      });
-      modelMenu.querySelectorAll('[role="menuitemradio"]').forEach((opt) => {
-        opt.addEventListener('click', () => {
-          currentModel = opt.getAttribute('data-model');
-          modeBtn.textContent = currentModel;
-          modelMenu.querySelectorAll('[role="menuitemradio"]').forEach((el) => {
-            el.setAttribute('aria-checked', el === opt ? 'true' : 'false');
-          });
-          modelMenu.style.display = 'none';
-        });
-      });
+    if (req.method === 'POST' && url.pathname === '/_/BardChatUi/data/batchexecute') {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const rpcBody = new Array(18).fill(null);
+      rpcBody[14] = 1000;
+      rpcBody[15] = [
+        ['fbb127bbb056c959', 'Flash', null, null, null, null, null, null, null, 1, null, 'Fast', 'Answers quickly', null, null, null, null, 1],
+        ['56fdd199312815e2', 'Thinking', null, null, null, null, null, null, null, 2, null, 'Thinking', 'Solves complex problems', null, null, null, null, 2],
+        ['e6fa609c3fa255c0', 'Pro', null, null, null, null, null, null, null, 3, null, 'Pro', 'Advanced math and code', null, null, null, null, 3],
+      ];
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end(framePayload([['wrb.fr', 'otAQ7b', JSON.stringify(rpcBody), null, null, null, 'generic']]));
+      return;
+    }
 
-      toolsBtn.addEventListener('click', () => {
-        toolsMenu.style.display = toolsMenu.style.display === 'none' ? 'block' : 'none';
-      });
-      toolsMenu.querySelectorAll('[role="menuitem"]').forEach((opt) => {
-        opt.addEventListener('click', () => {
-          const pressed = opt.getAttribute('aria-pressed') === 'true';
-          opt.setAttribute('aria-pressed', pressed ? 'false' : 'true');
-        });
-      });
+    if (
+      req.method === 'POST' &&
+      url.pathname === '/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate'
+    ) {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const rawBody = Buffer.concat(chunks).toString('utf8');
+      const bodyParams = new URLSearchParams(rawBody);
+      const fReq = JSON.parse(bodyParams.get('f.req') || '[]');
+      const inner = JSON.parse(fReq[1] || '[]');
+      const prompt = String(inner?.[0]?.[0] || '');
+      const meta = inner?.[2] || [];
+      const existingCid = typeof meta[0] === 'string' && meta[0] ? meta[0] : '';
 
-      document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape') {
-          modelMenu.style.display = 'none';
-          toolsMenu.style.display = 'none';
-        }
-      });
+      const modelHeader = String(req.headers['x-goog-ext-525001261-jspb'] || '');
+      const currentModel = modelHeader.includes('56fdd199312815e2')
+        ? 'Thinking'
+        : modelHeader.includes('e6fa609c3fa255c0')
+          ? 'Pro'
+          : 'Fast';
 
-      newChatBtn.addEventListener('click', () => {
-        feed.innerHTML = '';
-        history.replaceState(null, '', '/gemini-web');
-      });
+      server._e2eThreadCounter = (server._e2eThreadCounter || 0) + 1;
+      const cid = existingCid || `c_ext-${server._e2eThreadCounter}`;
+      const rid = `r_${server._e2eThreadCounter}`;
+      const rcid = `rc_${server._e2eThreadCounter}`;
 
-      function ensureThreadId() {
-        const cur = new URLSearchParams(location.search).get('thread');
-        if (!cur) {
-          const tid = 'ext-' + Math.random().toString(36).slice(2, 8);
-          history.replaceState(null, '', '/gemini-web?thread=' + tid);
-        }
-        return new URLSearchParams(location.search).get('thread');
-      }
-
-      function appendModelReply(renderFn) {
-        const threadId = ensureThreadId();
-        const resp = document.createElement('model-response');
-        const content = document.createElement('message-content');
-        content.setAttribute('aria-busy', 'true');
-        resp.appendChild(content);
-        feed.appendChild(resp);
-        setTimeout(() => {
-          renderFn(content, threadId);
-          content.removeAttribute('aria-busy');
-        }, 50);
-      }
-
-      function findRef(tree, needle) {
-        for (const line of tree.split('\\n')) {
+      const findRef = (tree, needle) => {
+        for (const line of tree.split('\n')) {
           if (line.toLowerCase().includes(needle.toLowerCase())) {
-            const m = /^\\[(e\\d+)\\]/.exec(line.trim());
+            const m = /^\[(e\d+)\]/.exec(line.trim());
             if (m) return m[1];
           }
         }
         return null;
+      };
+
+      let replyText = `Echo (${currentModel} | ${cid}): ${prompt.slice(0, 60)}`;
+      let thoughtText = '';
+
+      if (prompt.includes('Summarize the revenue')) {
+        thoughtText = 'Checking active page revenue figures...';
+        replyText = `[${currentModel} | ${cid}] Quarterly revenue reached **\$4.2M** with **99.95%** uptime.`;
+      } else if (prompt.includes('Follow-up in canvas chat')) {
+        replyText = `Resumed thread ${cid} cleanly!`;
+      } else if (prompt.includes('Inspect attached notes')) {
+        replyText = `[${currentModel} | ${cid}] Canvas note received.\n\n\`\`\`html\n<h1>Canvas Preview OK</h1>\n\`\`\``;
+      } else if (prompt.includes('Fill Full Name with Alice') && !prompt.includes('[Tool Result:')) {
+        replyText = '```gemini_tool\n{"name": "read_page", "args": {}}\n```';
+      } else if (prompt.includes('[Tool Result: read_page]')) {
+        const jsonMatch = prompt.match(/\[Tool Result: read_page\]\s*```json\s*([\s\S]*?)```/);
+        const parsed = jsonMatch ? JSON.parse(jsonMatch[1]) : {};
+        const tree = parsed.tree || '';
+        const nameRef = findRef(tree, 'Full Name') || 'e1';
+        server._cachedApplyRef = findRef(tree, 'Apply Changes') || 'e3';
+        const call = JSON.stringify({ name: 'type_text', args: { ref: nameRef, text: 'Alice' } });
+        replyText = `\`\`\`gemini_tool\n${call}\n\`\`\``;
+      } else if (prompt.includes('[Tool Result: type_text]')) {
+        const call = JSON.stringify({
+          name: 'click_element',
+          args: { ref: server._cachedApplyRef || 'e3' },
+        });
+        replyText = `\`\`\`gemini_tool\n${call}\n\`\`\``;
+      } else if (prompt.includes('[Tool Result: click_element]')) {
+        replyText = `Completed via Gemini Web (${currentModel})! Filled Full Name with **Alice** and clicked **Apply Changes**.`;
       }
 
-      sendBtn.addEventListener('click', () => {
-        const prompt = (editor.textContent || '').trim();
-        editor.textContent = '';
+      const cand = new Array(38).fill(null);
+      cand[0] = rcid;
+      cand[1] = [replyText];
+      if (thoughtText) cand[37] = [[thoughtText]];
 
-        if (prompt.includes('Summarize the revenue')) {
-          appendModelReply((el, tid) => {
-            el.innerHTML = '<p>[' + currentModel + ' | ' + tid + '] Quarterly revenue reached <strong>$4.2M</strong> with <strong>99.95%</strong> uptime.</p>';
-          });
-          return;
-        }
+      const innerResp = new Array(26).fill(null);
+      innerResp[1] = [cid, rid];
+      innerResp[4] = [cand];
 
-        if (prompt.includes('Follow-up in canvas chat')) {
-          appendModelReply((el, tid) => {
-            el.innerHTML = '<p>Resumed thread ' + tid + ' cleanly!</p>';
-          });
-          return;
-        }
-
-        if (prompt.includes('Inspect attached notes')) {
-          appendModelReply((el, tid) => {
-            el.innerHTML = '<p>[' + currentModel + ' | ' + tid + '] Canvas note received.</p><pre><code class="language-html">&lt;h1&gt;Canvas Preview OK&lt;/h1&gt;</code></pre>';
-          });
-          return;
-        }
-
-        if (prompt.includes('Fill Full Name with Alice') && !prompt.includes('[Tool Result:')) {
-          appendModelReply((el) => {
-            el.innerHTML = '<pre><code class="language-gemini_tool">{"name": "read_page", "args": {}}</code></pre>';
-          });
-          return;
-        }
-
-        if (prompt.includes('[Tool Result: read_page]')) {
-          const jsonMatch = prompt.match(/\\[Tool Result: read_page\\]\\s*\`\`\`json\\s*([\\s\\S]*?)\`\`\`/);
-          const parsed = jsonMatch ? JSON.parse(jsonMatch[1]) : {};
-          const tree = parsed.tree || '';
-          const nameRef = findRef(tree, 'Full Name') || 'e1';
-          cachedApplyRef = findRef(tree, 'Apply Changes') || 'e3';
-          appendModelReply((el) => {
-            const call = JSON.stringify({ name: 'type_text', args: { ref: nameRef, text: 'Alice' } });
-            el.innerHTML = '<pre><code class="language-gemini_tool">' + call + '</code></pre>';
-          });
-          return;
-        }
-
-        if (prompt.includes('[Tool Result: type_text]')) {
-          appendModelReply((el) => {
-            const call = JSON.stringify({ name: 'click_element', args: { ref: cachedApplyRef } });
-            el.innerHTML = '<pre><code class="language-gemini_tool">' + call + '</code></pre>';
-          });
-          return;
-        }
-
-        if (prompt.includes('[Tool Result: click_element]')) {
-          appendModelReply((el) => {
-            el.innerHTML = '<p>Completed via Gemini Web (' + currentModel + ')! Filled Full Name with <strong>Alice</strong> and clicked <strong>Apply Changes</strong>.</p>';
-          });
-          return;
-        }
-
-        appendModelReply((el, tid) => {
-          el.innerHTML = '<p>Echo (' + currentModel + ' | ' + tid + '): ' + prompt.slice(0, 60) + '</p>';
-        });
-      });
-    </script>
-  </body>
-</html>`);
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end(framePayload([['wrb.fr', null, JSON.stringify(innerResp)]]));
       return;
     }
 
@@ -432,6 +373,7 @@ async function run() {
     await sidepanelPage.goto(`chrome-extension://${extensionId}/sidepanel.html`, {
       waitUntil: 'domcontentloaded',
     });
+    const baselinePageCount = context.pages().length;
 
     // 1. Zero-API-key workspace loads with model switcher & + button
     await sidepanelPage.waitForSelector('[data-testid="send-btn"]', { timeout: 10000 });
@@ -450,9 +392,9 @@ async function run() {
     await sidepanelPage.click('[data-testid="model-switcher-btn"]');
     await sidepanelPage.waitForSelector('[data-testid="model-switcher-popover"]', { timeout: 5000 });
     await sidepanelPage.click('[data-testid="refresh-web-models-btn"]');
-    await sidepanelPage.waitForSelector('[data-testid="web-model-opt-thinking"]', { timeout: 10000 });
+    await sidepanelPage.waitForSelector('[data-testid="model-switcher-popover"] button:has-text("Thinking")', { timeout: 10000 });
     await saveShot(sidepanelPage, '01-model-switcher.png');
-    await sidepanelPage.click('[data-testid="web-model-opt-thinking"]');
+    await sidepanelPage.click('[data-testid="model-switcher-popover"] button:has-text("Thinking")');
     await sidepanelPage.waitForFunction(
       () =>
         document
@@ -525,11 +467,18 @@ async function run() {
     await sidepanelPage.fill('textarea', 'Follow-up in canvas chat');
     await sidepanelPage.click('[data-testid="send-btn"]');
     await sidepanelPage.waitForFunction(
-      () => document.body.innerText.includes('Resumed thread ext-'),
+      () => document.body.innerText.includes('Resumed thread c_ext-'),
       null,
       { timeout: 15000 }
     );
     await sidepanelPage.waitForSelector('[data-testid="send-btn"]', { timeout: 10000 });
+
+    // Verify ZERO extra Gemini tabs were created anywhere during session check, model switch, chats, or history resume
+    assert.equal(
+      context.pages().length,
+      baselinePageCount,
+      `Expected zero extra tabs to be created (baseline=${baselinePageCount}, actual=${context.pages().length})`
+    );
 
     // Verify user's personal Gemini tab was completely untouched (still only 1 personal message!)
     const personalRespCount = await userPersonalGeminiPage.locator('model-response').count();

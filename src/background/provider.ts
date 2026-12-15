@@ -5,7 +5,12 @@ import {
   type StreamGenerateParams,
   type StreamGenerateResult,
 } from '../gemini/client';
-import type { ExtensionSettings, WebSessionStatus, WebToolMode } from '../shared/types';
+import type {
+  ExtensionSettings,
+  WebChatMetadata,
+  WebSessionStatus,
+  WebToolMode,
+} from '../shared/types';
 import { streamViaGeminiWeb } from './gemini-web';
 
 export function createStreamProvider(
@@ -13,6 +18,7 @@ export function createStreamProvider(
   conversationId: string,
   opts: {
     existingWebThreadUrl?: string;
+    existingWebChatMetadata?: WebChatMetadata;
     webModel?: string;
     activeTools?: WebToolMode[];
     onWebStatusChange?: (status: WebSessionStatus) => void;
@@ -30,12 +36,13 @@ export function createStreamProvider(
     return (params, callbacks, signal) => streamGenerateContent(params, callbacks, signal);
   }
 
-  // Default: 'web' — uses dedicated pinned Chrome gemini.google.com tab with isolated threads
+  // Default: 'web' — runs directly in background using signed-in Chrome Gemini cookies (zero tabs)
   return (params, callbacks, signal) =>
     streamViaGeminiWeb(
       {
         conversationId,
         existingWebThreadUrl: opts.existingWebThreadUrl,
+        existingWebChatMetadata: opts.existingWebChatMetadata,
         geminiWebUrl: settings.geminiWebUrl,
         webModel: opts.webModel || settings.webModel,
         activeTools: opts.activeTools,

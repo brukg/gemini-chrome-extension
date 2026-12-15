@@ -1,27 +1,45 @@
-import type { StreamGenerateCallbacks, StreamGenerateParams, StreamGenerateResult } from '../gemini/client';
+import type {
+  StreamGenerateCallbacks,
+  StreamGenerateParams,
+  StreamGenerateResult,
+} from '../gemini/client';
+import {
+  buildBatchExecuteRequest,
+  buildStreamGenerateRequest,
+  DEFAULT_GEMINI_LANGUAGE,
+  DEFAULT_GEMINI_PUSH_ID,
+  extractJsonFrames,
+  extractStreamErrorCode,
+  type GeminiEndpoints,
+  GeminiStreamFrameParser,
+  getNestedValue,
+  parseCandidateData,
+  parseInitPageHtml,
+  parseUserStatusRpc,
+  resolveGeminiEndpoints,
+  resolveWebModel,
+} from '../gemini/web-http';
 import {
   buildWebAgentBootstrapPrompt,
   formatWebToolResultPrompt,
   parseWebToolResponse,
 } from '../gemini/web-protocol';
-import { createId } from '../shared/messaging';
+import { DEFAULT_WEB_MODELS } from '../shared/models';
 import { DEFAULT_GEMINI_WEB_URL } from '../shared/storage';
 import type {
   GeminiContent,
   GeminiPart,
+  WebChatMetadata,
   WebModelOption,
   WebSessionStatus,
   WebToolMode,
 } from '../shared/types';
-import { waitForTabComplete } from './tab-manager';
 
-export const DEFAULT_WEB_MODELS: WebModelOption[] = [
-  { id: 'fast', name: 'Fast', description: 'Answers quickly (everyday tasks)' },
-  { id: 'thinking', name: 'Thinking', description: 'Solves complex problems & reasoning' },
-  { id: 'pro', name: 'Pro', description: 'Advanced math, code & deep analysis' },
-];
+export { DEFAULT_WEB_MODELS };
 
-const BRIDGE_SESSION_KEY = 'gemini_web_bridge_state';
+const SESSION_CACHE_TTL_MS = 15 * 60 * 1000;
+const PROBE_TIMEOUT_MS = 10_000;
+const DNR_RULE_ID_BASE = 9001;
 
 const TOOL_MODE_HINTS: Record<WebToolMode, string> = {
   deep_research:
@@ -34,299 +52,335 @@ const TOOL_MODE_HINTS: Record<WebToolMode, string> = {
     '[Mode: Guided Learning] Teach step-by-step with clear explanations, intuition, and check-in questions.',
 };
 
-let bridgeTabId: number | null = null;
-let bridgeConversationId: string | null = null;
-let hydrated = false;
+interface CachedWebSession {
+  geminiWebUrl: string;
+  endpoints: GeminiEndpoints;
+  accessToken: string;
+  buildLabel?: string;
+  sessionId?: string;
+  language: string;
+  pushId: string;
+  clientSessionUuid: string;
+  reqId: number;
+  fetchedAt: number;
+  models: WebModelOption[];
+}
+
+let cachedSession: CachedWebSession | null = null;
+let dnrConfiguredForHost: string | null = null;
 let lastWebStatus: WebSessionStatus = {
   state: 'unknown',
   availableModels: DEFAULT_WEB_MODELS,
 };
 
-export function __resetBridgeStateForTests(): void {
-  bridgeTabId = null;
-  bridgeConversationId = null;
-  hydrated = false;
+export function __resetWebClientStateForTests(): void {
+  cachedSession = null;
+  dnrConfiguredForHost = null;
   lastWebStatus = { state: 'unknown', availableModels: DEFAULT_WEB_MODELS };
-}
-
-async function hydrateBridgeState(): Promise<void> {
-  if (hydrated) return;
-  hydrated = true;
-  try {
-    if (typeof chrome !== 'undefined' && chrome.storage?.session) {
-      const data = await chrome.storage.session.get(BRIDGE_SESSION_KEY);
-      const saved = data[BRIDGE_SESSION_KEY] as
-        | { bridgeTabId?: number | null; bridgeConversationId?: string | null }
-        | undefined;
-      if (saved) {
-        if (typeof saved.bridgeTabId === 'number') bridgeTabId = saved.bridgeTabId;
-        if (typeof saved.bridgeConversationId === 'string') {
-          bridgeConversationId = saved.bridgeConversationId;
-        }
-      }
-    }
-  } catch {
-    // session storage unavailable in test env
-  }
-}
-
-async function persistBridgeState(): Promise<void> {
-  try {
-    if (typeof chrome !== 'undefined' && chrome.storage?.session) {
-      await chrome.storage.session.set({
-        [BRIDGE_SESSION_KEY]: { bridgeTabId, bridgeConversationId },
-      });
-    }
-  } catch {
-    // ignore
-  }
-}
-
-export async function handleBridgeTabRemoved(closedTabId: number): Promise<void> {
-  await hydrateBridgeState();
-  if (bridgeTabId === closedTabId) {
-    bridgeTabId = null;
-    bridgeConversationId = null;
-    lastWebStatus = {
-      ...lastWebStatus,
-      state: 'unknown',
-      tabId: undefined,
-    };
-    await persistBridgeState();
-  }
-}
-
-export function getBridgeTabId(): number | null {
-  return bridgeTabId;
 }
 
 export function getLastWebSessionStatus(): WebSessionStatus {
   return lastWebStatus;
 }
 
-function getOriginSafe(url: string): string | null {
+function createUuidUpper(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID().toUpperCase();
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'
+    .replace(/[xy]/g, (c) => {
+      const r = (Math.random() * 16) | 0;
+      const v = c === 'x' ? r : (r & 0x3) | 0x8;
+      return v.toString(16);
+    })
+    .toUpperCase();
+}
+
+function nextReqId(session: CachedWebSession): number {
+  const current = session.reqId;
+  session.reqId += 100000;
+  return current;
+}
+
+export async function ensureGeminiDnrRules(
+  geminiWebUrl = DEFAULT_GEMINI_WEB_URL
+): Promise<void> {
+  if (
+    typeof chrome === 'undefined' ||
+    !chrome.declarativeNetRequest?.updateSessionRules ||
+    !chrome.runtime?.id
+  ) {
+    return;
+  }
+
+  const endpoints = resolveGeminiEndpoints(geminiWebUrl);
+  let geminiHost = 'gemini.google.com';
   try {
-    return new URL(url).origin;
+    geminiHost = new URL(endpoints.origin).host;
   } catch {
+    // keep default
+  }
+
+  if (dnrConfiguredForHost === geminiHost) {
+    return;
+  }
+
+  const resourceTypes = [
+    'xmlhttprequest',
+    'other',
+  ] as chrome.declarativeNetRequest.ResourceType[];
+
+  const rules: chrome.declarativeNetRequest.Rule[] = [
+    {
+      id: DNR_RULE_ID_BASE,
+      priority: 1,
+      action: {
+        type: 'modifyHeaders' as chrome.declarativeNetRequest.RuleActionType,
+        requestHeaders: [
+          {
+            header: 'Origin',
+            operation: 'set' as chrome.declarativeNetRequest.HeaderOperation,
+            value: endpoints.origin,
+          },
+          {
+            header: 'Referer',
+            operation: 'set' as chrome.declarativeNetRequest.HeaderOperation,
+            value: `${endpoints.origin}/`,
+          },
+        ],
+      },
+      condition: {
+        initiatorDomains: [chrome.runtime.id],
+        urlFilter: `||${geminiHost}/`,
+        resourceTypes,
+      },
+    },
+    {
+      id: DNR_RULE_ID_BASE + 1,
+      priority: 1,
+      action: {
+        type: 'modifyHeaders' as chrome.declarativeNetRequest.RuleActionType,
+        requestHeaders: [
+          {
+            header: 'Origin',
+            operation: 'set' as chrome.declarativeNetRequest.HeaderOperation,
+            value: endpoints.origin,
+          },
+          {
+            header: 'Referer',
+            operation: 'set' as chrome.declarativeNetRequest.HeaderOperation,
+            value: `${endpoints.origin}/`,
+          },
+        ],
+      },
+      condition: {
+        initiatorDomains: [chrome.runtime.id],
+        urlFilter: '||content-push.googleapis.com/',
+        resourceTypes,
+      },
+    },
+  ];
+
+  try {
+    await chrome.declarativeNetRequest.updateSessionRules({
+      removeRuleIds: [DNR_RULE_ID_BASE, DNR_RULE_ID_BASE + 1],
+      addRules: rules,
+    });
+    dnrConfiguredForHost = geminiHost;
+  } catch {
+    // Safe fallback if DNR rules cannot be registered in current context
+  }
+}
+
+async function fetchUserStatusModels(
+  session: CachedWebSession,
+  signal?: AbortSignal
+): Promise<{ unauthenticated: boolean; models: WebModelOption[] }> {
+  const req = buildBatchExecuteRequest({
+    endpoints: session.endpoints,
+    rpcId: 'otAQ7b',
+    payload: '[]',
+    accessToken: session.accessToken,
+    buildLabel: session.buildLabel,
+    sessionId: session.sessionId,
+    language: session.language,
+    reqId: nextReqId(session),
+    clientSessionUuid: session.clientSessionUuid,
+  });
+
+  const res = await fetch(req.url, {
+    method: 'POST',
+    credentials: 'include',
+    headers: req.headers,
+    body: req.body,
+    signal,
+  });
+
+  if (!res.ok) {
+    throw new Error(`Gemini status check failed (HTTP ${res.status}).`);
+  }
+
+  const text = await res.text();
+  const parsed = parseUserStatusRpc(text);
+  return {
+    unauthenticated: parsed.unauthenticated,
+    models: parsed.models.length > 0 ? parsed.models : DEFAULT_WEB_MODELS,
+  };
+}
+
+async function initGeminiWebSession(
+  geminiWebUrl = DEFAULT_GEMINI_WEB_URL,
+  forceRefresh = false,
+  signal?: AbortSignal
+): Promise<CachedWebSession | null> {
+  await ensureGeminiDnrRules(geminiWebUrl);
+
+  const now = Date.now();
+  if (
+    !forceRefresh &&
+    cachedSession &&
+    cachedSession.geminiWebUrl === geminiWebUrl &&
+    now - cachedSession.fetchedAt < SESSION_CACHE_TTL_MS
+  ) {
+    return cachedSession;
+  }
+
+  const endpoints = resolveGeminiEndpoints(geminiWebUrl);
+  const res = await fetch(endpoints.initUrl, {
+    method: 'GET',
+    credentials: 'include',
+    redirect: 'follow',
+    signal,
+  });
+
+  if (res.status === 429) {
+    lastWebStatus = {
+      ...lastWebStatus,
+      state: 'error',
+      message: 'Rate limited by Gemini (HTTP 429). Please try again shortly.',
+    };
     return null;
   }
-}
 
-function normalizeUrlCompare(url: string): string {
-  return url.replace(/\/+$/, '');
-}
+  const html = await res.text();
+  const parsed = parseInitPageHtml(html, res.url || endpoints.initUrl);
 
-async function ensureBridgeScriptInjected(tabId: number): Promise<void> {
-  try {
-    const ping = (await chrome.tabs.sendMessage(tabId, { type: 'GEMINI_WEB_CHECK' })) as {
-      ok?: boolean;
+  if (!parsed.signedIn || !parsed.accessToken) {
+    cachedSession = null;
+    lastWebStatus = {
+      ...lastWebStatus,
+      state: 'needs_signin',
+      availableModels: DEFAULT_WEB_MODELS,
+      message: 'Sign in to Gemini at gemini.google.com in Chrome, then click Refresh.',
     };
-    if (ping?.ok) return;
-  } catch {
-    // Inject bridge dynamically if tab uses custom URL or bridge isn't loaded yet
+    return null;
   }
-  await chrome.scripting.executeScript({
-    target: { tabId },
-    files: ['gemini-web-bridge.js'],
-  });
-  await new Promise((r) => setTimeout(r, 80));
-}
 
-async function checkTabSession(tabId: number): Promise<{
-  status: WebSessionStatus;
-  responseCount: number;
-  url: string;
-}> {
+  const session: CachedWebSession = {
+    geminiWebUrl,
+    endpoints,
+    accessToken: parsed.accessToken,
+    buildLabel: parsed.buildLabel,
+    sessionId: parsed.sessionId,
+    language: parsed.language || DEFAULT_GEMINI_LANGUAGE,
+    pushId: parsed.pushId || DEFAULT_GEMINI_PUSH_ID,
+    clientSessionUuid: cachedSession?.clientSessionUuid || createUuidUpper(),
+    reqId: cachedSession?.reqId ?? Math.floor(10000 + Math.random() * 80000),
+    fetchedAt: now,
+    models: DEFAULT_WEB_MODELS,
+  };
+
   try {
-    const tab = await chrome.tabs.get(tabId);
-    const tabUrl = tab.url || '';
-    if (tabUrl.includes('accounts.google.com')) {
-      return {
-        status: {
-          ...lastWebStatus,
-          state: 'needs_signin',
-          tabId,
-          message: 'Sign in to your Google account on gemini.google.com to continue.',
-        },
-        responseCount: 0,
-        url: tabUrl,
-      };
-    }
-
-    await ensureBridgeScriptInjected(tabId);
-    const res = (await chrome.tabs.sendMessage(tabId, { type: 'GEMINI_WEB_CHECK' })) as {
-      ok?: boolean;
-      data?: {
-        signedIn?: boolean;
-        ready?: boolean;
-        currentModel?: string;
-        responseCount?: number;
-        url?: string;
-      };
-    };
-
-    if (res?.ok && res.data?.signedIn && res.data?.ready) {
-      return {
-        status: {
-          ...lastWebStatus,
-          state: 'connected',
-          tabId,
-          currentModel: res.data.currentModel || lastWebStatus.currentModel,
-          message: 'Connected via dedicated Chrome Gemini Web tab.',
-        },
-        responseCount: res.data.responseCount ?? 0,
-        url: res.data.url || tabUrl,
-      };
-    }
-
-    return {
-      status: {
+    const statusRpc = await fetchUserStatusModels(session, signal);
+    if (statusRpc.unauthenticated) {
+      cachedSession = null;
+      lastWebStatus = {
         ...lastWebStatus,
         state: 'needs_signin',
-        tabId,
-        message: 'Sign in to Gemini in Chrome to connect.',
-      },
-      responseCount: 0,
-      url: tabUrl,
-    };
-  } catch (err) {
-    return {
-      status: {
-        ...lastWebStatus,
-        state: 'error',
-        tabId,
-        message: err instanceof Error ? err.message : String(err),
-      },
-      responseCount: 0,
-      url: '',
-    };
-  }
-}
-
-// IMPORTANT: Never hijack arbitrary user-opened gemini.google.com tabs!
-// Only inspect the dedicated tab created and owned by this extension.
-async function findOwnedBridgeTab(geminiWebUrl: string): Promise<chrome.tabs.Tab | null> {
-  await hydrateBridgeState();
-  if (bridgeTabId === null) return null;
-
-  try {
-    const existing = await chrome.tabs.get(bridgeTabId);
-    const expectedOrigin = getOriginSafe(geminiWebUrl);
-    const tabUrl = existing.url || existing.pendingUrl || '';
-    if (
-      existing &&
-      (!expectedOrigin ||
-        tabUrl.startsWith(expectedOrigin) ||
-        tabUrl.includes('accounts.google.com'))
-    ) {
-      return existing;
+        availableModels: DEFAULT_WEB_MODELS,
+        message: 'Your Gemini web session expired. Sign in at gemini.google.com, then click Refresh.',
+      };
+      return null;
     }
+    session.models = statusRpc.models;
   } catch {
-    // Tab was closed
+    // Keep DEFAULT_WEB_MODELS if otAQ7b fails temporarily (we still have SNlM0e)
   }
 
-  bridgeTabId = null;
-  bridgeConversationId = null;
-  await persistBridgeState();
-  return null;
+  cachedSession = session;
+  const activeModel =
+    lastWebStatus.currentModel &&
+    session.models.some((m) => m.name.toLowerCase() === lastWebStatus.currentModel!.toLowerCase())
+      ? lastWebStatus.currentModel
+      : session.models.find((m) => m.active)?.name || session.models[0]?.name;
+
+  lastWebStatus = {
+    state: 'connected',
+    currentModel: activeModel,
+    availableModels: session.models,
+    message: 'Connected directly to Gemini Web in the background (zero tabs).',
+  };
+
+  return session;
 }
 
 export async function probeExistingWebSession(
   geminiWebUrl = DEFAULT_GEMINI_WEB_URL
 ): Promise<WebSessionStatus> {
-  const existing = await findOwnedBridgeTab(geminiWebUrl);
-  if (!existing || typeof existing.id !== 'number') {
-    lastWebStatus = {
-      ...lastWebStatus,
-      state: 'unknown',
-      tabId: undefined,
-      availableModels: lastWebStatus.availableModels ?? DEFAULT_WEB_MODELS,
-    };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
+  try {
+    await initGeminiWebSession(geminiWebUrl, false, controller.signal);
     return lastWebStatus;
-  }
-  const checked = await checkTabSession(existing.id);
-  lastWebStatus = checked.status;
-  return lastWebStatus;
-}
-
-export async function ensureGeminiWebSession(
-  geminiWebUrl = DEFAULT_GEMINI_WEB_URL
-): Promise<WebSessionStatus> {
-  const existing = await findOwnedBridgeTab(geminiWebUrl);
-  if (existing && typeof existing.id === 'number') {
-    if (existing.status !== 'complete') {
-      await waitForTabComplete(existing.id, 15000);
-    }
-    const checked = await checkTabSession(existing.id);
-    lastWebStatus = checked.status;
-    return lastWebStatus;
-  }
-
-  // Create a quiet, dedicated pinned background tab so user's existing Gemini tabs are NEVER touched
-  const created = await chrome.tabs.create({
-    url: geminiWebUrl,
-    active: false,
-    pinned: true,
-  });
-
-  if (typeof created.id !== 'number') {
+  } catch (err) {
     lastWebStatus = {
       ...lastWebStatus,
       state: 'error',
-      message: 'Failed to open dedicated Gemini background tab.',
+      availableModels: lastWebStatus.availableModels ?? DEFAULT_WEB_MODELS,
+      message: err instanceof Error ? err.message : String(err),
+    };
+    return lastWebStatus;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function ensureGeminiWebSession(
+  geminiWebUrl = DEFAULT_GEMINI_WEB_URL,
+  forceRefresh = false
+): Promise<WebSessionStatus> {
+  try {
+    await initGeminiWebSession(geminiWebUrl, forceRefresh);
+    return lastWebStatus;
+  } catch (err) {
+    lastWebStatus = {
+      ...lastWebStatus,
+      state: 'error',
+      availableModels: lastWebStatus.availableModels ?? DEFAULT_WEB_MODELS,
+      message: err instanceof Error ? err.message : String(err),
     };
     return lastWebStatus;
   }
-
-  bridgeTabId = created.id;
-  bridgeConversationId = null;
-  await persistBridgeState();
-
-  await waitForTabComplete(created.id, 15000);
-  await new Promise((r) => setTimeout(r, 350));
-  const checked = await checkTabSession(created.id);
-  lastWebStatus = checked.status;
-  return lastWebStatus;
 }
 
 export async function listGeminiWebModels(
   geminiWebUrl = DEFAULT_GEMINI_WEB_URL,
-  openMenu = true
+  forceRefresh = true
 ): Promise<{ currentModel?: string; models: WebModelOption[]; status: WebSessionStatus }> {
-  const status = await ensureGeminiWebSession(geminiWebUrl);
-  if (status.state !== 'connected' || typeof status.tabId !== 'number') {
+  const session = await initGeminiWebSession(geminiWebUrl, forceRefresh).catch(() => null);
+  if (!session) {
     return {
-      currentModel: status.currentModel,
-      models: status.availableModels ?? DEFAULT_WEB_MODELS,
-      status,
+      currentModel: lastWebStatus.currentModel,
+      models: lastWebStatus.availableModels ?? DEFAULT_WEB_MODELS,
+      status: lastWebStatus,
     };
   }
 
-  try {
-    const res = (await chrome.tabs.sendMessage(status.tabId, {
-      type: 'GEMINI_WEB_LIST_MODELS',
-      openMenu,
-    })) as { ok?: boolean; data?: { currentModel?: string; models?: WebModelOption[] } };
-
-    const models =
-      res?.ok && res.data?.models && res.data.models.length > 0
-        ? res.data.models
-        : DEFAULT_WEB_MODELS;
-    const currentModel = res?.data?.currentModel || status.currentModel || models[0]?.name;
-
-    lastWebStatus = {
-      ...status,
-      currentModel,
-      availableModels: models,
-    };
-    return { currentModel, models, status: lastWebStatus };
-  } catch {
-    return {
-      currentModel: status.currentModel,
-      models: DEFAULT_WEB_MODELS,
-      status,
-    };
-  }
+  return {
+    currentModel: lastWebStatus.currentModel || session.models[0]?.name,
+    models: session.models,
+    status: lastWebStatus,
+  };
 }
 
 export async function selectGeminiWebModel(
@@ -338,159 +392,101 @@ export async function selectGeminiWebModel(
   models: WebModelOption[];
   status: WebSessionStatus;
 }> {
-  const status = await ensureGeminiWebSession(geminiWebUrl);
-  if (status.state !== 'connected' || typeof status.tabId !== 'number') {
-    return {
-      selected: false,
-      currentModel: modelName,
-      models: status.availableModels ?? DEFAULT_WEB_MODELS,
-      status,
-    };
+  const session = await initGeminiWebSession(geminiWebUrl, false).catch(() => null);
+  const models = session?.models ?? lastWebStatus.availableModels ?? DEFAULT_WEB_MODELS;
+  const resolved = resolveWebModel(models, modelName);
+  const matchedFallback = models.find(
+    (m) => m.name.toLowerCase() === modelName.trim().toLowerCase()
+  );
+  const chosenName = resolved?.name || matchedFallback?.name || modelName;
+
+  const updatedModels = models.map((m) => ({
+    ...m,
+    active: m.name === chosenName,
+  }));
+
+  if (session) {
+    session.models = updatedModels;
   }
 
-  const res = (await chrome.tabs.sendMessage(status.tabId, {
-    type: 'GEMINI_WEB_SELECT_MODEL',
-    modelName,
-  })) as {
-    ok?: boolean;
-    data?: { selected?: boolean; currentModel?: string; models?: WebModelOption[] };
-  };
-
-  const models =
-    res?.ok && res.data?.models && res.data.models.length > 0
-      ? res.data.models
-      : status.availableModels ?? DEFAULT_WEB_MODELS;
-  const currentModel = res?.data?.currentModel || modelName;
-
   lastWebStatus = {
-    ...status,
-    currentModel,
-    availableModels: models,
+    ...lastWebStatus,
+    currentModel: chosenName,
+    availableModels: updatedModels,
   };
 
   return {
-    selected: Boolean(res?.data?.selected),
-    currentModel,
-    models,
+    selected: Boolean(resolved || matchedFallback),
+    currentModel: chosenName,
+    models: updatedModels,
     status: lastWebStatus,
   };
 }
 
 export async function openGeminiDrivePicker(
-  geminiWebUrl = DEFAULT_GEMINI_WEB_URL
+  _geminiWebUrl = DEFAULT_GEMINI_WEB_URL
 ): Promise<{ opened: boolean }> {
-  const status = await ensureGeminiWebSession(geminiWebUrl);
-  if (status.state !== 'connected' || typeof status.tabId !== 'number') {
-    return { opened: false };
+  if (typeof chrome !== 'undefined' && chrome.tabs?.create) {
+    await chrome.tabs.create({ url: 'https://drive.google.com', active: true });
+    return { opened: true };
   }
-
-  await chrome.tabs.update(status.tabId, { active: true, pinned: false });
-  const tab = await chrome.tabs.get(status.tabId);
-  if (tab.windowId) {
-    await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
-  }
-
-  try {
-    const res = (await chrome.tabs.sendMessage(status.tabId, {
-      type: 'GEMINI_WEB_OPEN_DRIVE',
-    })) as { ok?: boolean; data?: { opened?: boolean } };
-    return { opened: Boolean(res?.data?.opened) };
-  } catch {
-    return { opened: false };
-  }
+  return { opened: false };
 }
 
 export async function openGeminiSignInTab(
   geminiWebUrl = DEFAULT_GEMINI_WEB_URL
 ): Promise<WebSessionStatus> {
-  const existing = await findOwnedBridgeTab(geminiWebUrl);
-  if (existing && typeof existing.id === 'number') {
-    await chrome.tabs.update(existing.id, { active: true, pinned: false });
-    if (existing.windowId) {
-      await chrome.windows.update(existing.windowId, { focused: true }).catch(() => {});
-    }
-    const checked = await checkTabSession(existing.id);
-    lastWebStatus = checked.status;
-    return lastWebStatus;
+  if (typeof chrome !== 'undefined' && chrome.tabs?.create) {
+    await chrome.tabs.create({ url: geminiWebUrl, active: true });
   }
-
-  const created = await chrome.tabs.create({ url: geminiWebUrl, active: true });
-  if (typeof created.id === 'number') {
-    bridgeTabId = created.id;
-    bridgeConversationId = null;
-    await persistBridgeState();
-    await waitForTabComplete(created.id, 15000);
-    const checked = await checkTabSession(created.id);
-    lastWebStatus = checked.status;
-    return lastWebStatus;
-  }
-  return { ...lastWebStatus, state: 'error', message: 'Could not open Gemini sign-in tab.' };
+  return lastWebStatus;
 }
 
-export async function startNewGeminiWebChat(geminiWebUrl = DEFAULT_GEMINI_WEB_URL): Promise<void> {
-  bridgeConversationId = null;
-  await persistBridgeState();
-
-  const existing = await findOwnedBridgeTab(geminiWebUrl);
-  if (existing && typeof existing.id === 'number') {
-    try {
-      await ensureBridgeScriptInjected(existing.id);
-      const res = (await chrome.tabs.sendMessage(existing.id, { type: 'GEMINI_WEB_NEW_CHAT' })) as {
-        data?: { reset?: boolean; url?: string };
-      };
-      if (!res?.data?.reset || (res.data.url && normalizeUrlCompare(res.data.url) !== normalizeUrlCompare(geminiWebUrl))) {
-        await chrome.tabs.update(existing.id, { url: geminiWebUrl });
-        await waitForTabComplete(existing.id, 15000);
-        await new Promise((r) => setTimeout(r, 250));
-        await ensureBridgeScriptInjected(existing.id);
-      }
-    } catch {
-      await chrome.tabs.update(existing.id, { url: geminiWebUrl }).catch(() => {});
-      await waitForTabComplete(existing.id, 15000);
-    }
-  }
+export async function startNewGeminiWebChat(_geminiWebUrl = DEFAULT_GEMINI_WEB_URL): Promise<void> {
+  // Background HTTP requests are naturally isolated per conversation via webChatMetadata.
+  // Nothing to reset in any tab.
 }
 
-async function prepareThreadOnBridgeTab(
-  tabId: number,
-  geminiWebUrl: string,
-  conversationId: string,
-  existingWebThreadUrl?: string
-): Promise<{ isFreshThread: boolean }> {
-  await hydrateBridgeState();
+function base64ToBlob(base64: string, mimeType: string): Blob {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mimeType || 'application/octet-stream' });
+}
 
-  // Case 1: Already active on the exact same conversation in the owned bridge tab
-  if (bridgeConversationId === conversationId) {
-    return { isFreshThread: false };
+async function uploadFileToGeminiWeb(
+  session: CachedWebSession,
+  file: { mimeType: string; data: string; name: string },
+  signal?: AbortSignal
+): Promise<{ uploadId: string; fileName: string }> {
+  const formData = new FormData();
+  const blob = base64ToBlob(file.data, file.mimeType);
+  const fileName = file.name || 'attachment.bin';
+  formData.append('file', blob, fileName);
+
+  const res = await fetch(session.endpoints.uploadUrl, {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      'X-Tenant-Id': 'bard-storage',
+      'Push-ID': session.pushId,
+    },
+    body: formData,
+    signal,
+  });
+
+  if (!res.ok) {
+    throw new Error(`Failed to upload attachment "${fileName}" (HTTP ${res.status}).`);
   }
 
-  const checked = await checkTabSession(tabId);
-
-  // Case 2: Resuming an earlier Side Panel conversation from History with a saved thread URL
-  if (existingWebThreadUrl) {
-    if (normalizeUrlCompare(checked.url) !== normalizeUrlCompare(existingWebThreadUrl)) {
-      await chrome.tabs.update(tabId, { url: existingWebThreadUrl });
-      await waitForTabComplete(tabId, 15000);
-      await new Promise((r) => setTimeout(r, 300));
-      await ensureBridgeScriptInjected(tabId);
-    }
-    bridgeConversationId = conversationId;
-    await persistBridgeState();
-    return { isFreshThread: false };
+  const uploadId = (await res.text()).trim();
+  if (!uploadId) {
+    throw new Error(`Empty upload identifier returned for "${fileName}".`);
   }
 
-  // Case 3: Brand-new Side Panel conversation -> ALWAYS ensure a clean, empty Gemini thread
-  const needsReset =
-    checked.responseCount > 0 ||
-    normalizeUrlCompare(checked.url) !== normalizeUrlCompare(geminiWebUrl);
-
-  if (needsReset) {
-    await startNewGeminiWebChat(geminiWebUrl);
-  }
-
-  bridgeConversationId = conversationId;
-  await persistBridgeState();
-  return { isFreshThread: true };
+  return { uploadId, fileName };
 }
 
 function buildWebPromptForTurn(
@@ -511,7 +507,12 @@ function buildWebPromptForTurn(
 
   for (const part of lastTurn.parts) {
     if (part.inlineData) {
-      const ext = part.inlineData.mimeType === 'application/pdf' ? 'pdf' : 'jpg';
+      const ext =
+        part.inlineData.mimeType === 'application/pdf'
+          ? 'pdf'
+          : part.inlineData.mimeType === 'image/png'
+            ? 'png'
+            : 'jpg';
       files.push({
         mimeType: part.inlineData.mimeType,
         data: part.inlineData.data,
@@ -566,10 +567,207 @@ function buildWebPromptForTurn(
   return { prompt: decoratedUserText, files };
 }
 
+class RetryableStreamError extends Error {
+  constructor(
+    message: string,
+    public readonly kind: 'auth' | 'model_header' | 'transient'
+  ) {
+    super(message);
+  }
+}
+
+async function executeStreamAttempt(opts: {
+  session: CachedWebSession;
+  prompt: string;
+  uploadedFiles: Array<{ uploadId: string; fileName: string }>;
+  existingMetadata?: WebChatMetadata;
+  model: WebModelOption | null;
+  activeTools?: WebToolMode[];
+  hasTools: boolean;
+  callbacks: StreamGenerateCallbacks;
+  signal?: AbortSignal;
+}): Promise<{
+  fullText: string;
+  fullThought: string;
+  generatedImages: Array<{ url: string; alt?: string }>;
+  metadata?: WebChatMetadata;
+}> {
+  const { session } = opts;
+  const deepResearch = Boolean(opts.activeTools?.includes('deep_research'));
+  const extendedThinking =
+    Boolean(opts.model?.name.toLowerCase().includes('thinking')) ||
+    Boolean(opts.model?.id.toLowerCase().includes('thinking'));
+
+  const req = buildStreamGenerateRequest({
+    endpoints: session.endpoints,
+    prompt: opts.prompt,
+    uploadedFiles: opts.uploadedFiles,
+    existingMetadata: opts.existingMetadata,
+    model: opts.model,
+    accessToken: session.accessToken,
+    buildLabel: session.buildLabel,
+    sessionId: session.sessionId,
+    language: session.language,
+    reqId: nextReqId(session),
+    clientSessionUuid: session.clientSessionUuid,
+    requestUuid: createUuidUpper(),
+    deepResearch,
+    extendedThinking,
+  });
+
+  const res = await fetch(req.url, {
+    method: 'POST',
+    credentials: 'include',
+    headers: req.headers,
+    body: req.body,
+    signal: opts.signal,
+  });
+
+  if (res.status === 401 || res.status === 403) {
+    throw new RetryableStreamError(`Session unauthorized (HTTP ${res.status}).`, 'auth');
+  }
+
+  if (!res.ok) {
+    throw new Error(`Gemini Web request failed (HTTP ${res.status}).`);
+  }
+
+  const parser = new GeminiStreamFrameParser();
+  let fullText = '';
+  let fullThought = '';
+  let streamedCleanLength = 0;
+  let streamedThoughtLength = 0;
+  let generatedImages: Array<{ url: string; alt?: string }> = [];
+
+  let cid = opts.existingMetadata?.cid || '';
+  let rid = opts.existingMetadata?.rid || '';
+  let rcid = opts.existingMetadata?.rcid || '';
+  let contextStr = opts.existingMetadata?.contextStr;
+
+  const processFrames = (frames: unknown[]) => {
+    for (const part of frames) {
+      if (!Array.isArray(part)) continue;
+
+      const errorCode = extractStreamErrorCode(part);
+      if (errorCode !== null) {
+        if (errorCode === 1050 || errorCode === 1052) {
+          throw new RetryableStreamError(
+            `Model header rejected by Gemini (code ${errorCode}).`,
+            'model_header'
+          );
+        }
+        if (errorCode === 1013) {
+          throw new RetryableStreamError('Gemini encountered a temporary error (1013).', 'transient');
+        }
+        if (errorCode === 1037) {
+          throw new Error('Gemini usage limit exceeded for this model. Try switching models or waiting.');
+        }
+        if (errorCode === 1060) {
+          throw new Error('Request temporarily blocked by Gemini (error 1060).');
+        }
+        throw new Error(`Gemini returned error code ${errorCode}.`);
+      }
+
+      const innerJsonStr = getNestedValue<unknown>(part, [2]);
+      if (typeof innerJsonStr !== 'string' || !innerJsonStr) continue;
+
+      let partJson: unknown;
+      try {
+        partJson = JSON.parse(innerJsonStr);
+      } catch {
+        continue;
+      }
+
+      const mData = getNestedValue<unknown[]>(partJson, [1]);
+      if (Array.isArray(mData)) {
+        const newCid = getNestedValue<string>(mData, [0]);
+        const newRid = getNestedValue<string>(mData, [1]);
+        if (typeof newCid === 'string' && newCid) cid = newCid;
+        if (typeof newRid === 'string' && newRid) rid = newRid;
+      }
+
+      const newContextStr = getNestedValue<unknown>(partJson, [25]);
+      if (typeof newContextStr === 'string' && newContextStr) {
+        contextStr = newContextStr;
+      }
+
+      const candidates = getNestedValue<unknown[]>(partJson, [4], []);
+      if (!Array.isArray(candidates) || candidates.length === 0) continue;
+
+      const firstCandidate = candidates[0];
+      if (!Array.isArray(firstCandidate)) continue;
+
+      const parsed = parseCandidateData(firstCandidate);
+      if (parsed.rcid) rcid = parsed.rcid;
+
+      if (parsed.thought && parsed.thought.length > streamedThoughtLength) {
+        const thoughtDelta = parsed.thought.startsWith(fullThought)
+          ? parsed.thought.slice(streamedThoughtLength)
+          : parsed.thought;
+        fullThought = parsed.thought;
+        streamedThoughtLength = parsed.thought.length;
+        if (thoughtDelta) {
+          opts.callbacks.onThoughtDelta?.(thoughtDelta);
+        }
+      }
+
+      if (parsed.text) {
+        fullText = parsed.text;
+        if (!opts.hasTools) {
+          if (fullText.length > streamedCleanLength) {
+            const delta = fullText.slice(streamedCleanLength);
+            streamedCleanLength = fullText.length;
+            if (delta) opts.callbacks.onTextDelta?.(delta);
+          }
+        } else {
+          const fenceStart = fullText.indexOf('```gemini_tool');
+          const safePrefix =
+            fenceStart === -1 ? fullText : fullText.slice(0, fenceStart).trimEnd();
+          if (safePrefix.length > streamedCleanLength) {
+            const delta = safePrefix.slice(streamedCleanLength);
+            streamedCleanLength = safePrefix.length;
+            if (delta) opts.callbacks.onTextDelta?.(delta);
+          }
+        }
+      }
+
+      if (parsed.generatedImages.length > 0) {
+        generatedImages = parsed.generatedImages;
+      }
+    }
+  };
+
+  if (res.body) {
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const chunkText = decoder.decode(value, { stream: true });
+      const frames = parser.feed(chunkText);
+      if (frames.length > 0) processFrames(frames);
+    }
+    const tail = decoder.decode();
+    const tailFrames = [...parser.feed(tail), ...parser.flush()];
+    if (tailFrames.length > 0) processFrames(tailFrames);
+  } else {
+    const rawText = await res.text();
+    const frames = extractJsonFrames(rawText);
+    processFrames(frames);
+  }
+
+  return {
+    fullText,
+    fullThought,
+    generatedImages,
+    metadata: cid ? { cid, rid, rcid, contextStr } : opts.existingMetadata,
+  };
+}
+
 export async function streamViaGeminiWeb(
   opts: {
     conversationId: string;
     existingWebThreadUrl?: string;
+    existingWebChatMetadata?: WebChatMetadata;
     geminiWebUrl?: string;
     webModel?: string;
     activeTools?: WebToolMode[];
@@ -584,151 +782,102 @@ export async function streamViaGeminiWeb(
   opts.onStatusChange?.({
     ...lastWebStatus,
     state: 'connecting',
-    message: 'Connecting to dedicated Gemini Web tab...',
+    message: 'Connecting to Gemini Web in background...',
   });
 
-  const status = await ensureGeminiWebSession(webUrl);
-  opts.onStatusChange?.(status);
+  let session = await initGeminiWebSession(webUrl, false, signal);
+  opts.onStatusChange?.(lastWebStatus);
 
-  if (status.state !== 'connected' || typeof status.tabId !== 'number') {
+  if (!session) {
     throw new Error(
-      status.message || 'Sign in to Gemini at gemini.google.com in Chrome, then retry.'
+      lastWebStatus.message || 'Sign in to Gemini at gemini.google.com in Chrome, then retry.'
     );
   }
 
-  const tabId = status.tabId;
-  const { isFreshThread } = await prepareThreadOnBridgeTab(
-    tabId,
-    webUrl,
-    opts.conversationId,
-    opts.existingWebThreadUrl
-  );
-
+  const isFreshThread = !opts.existingWebChatMetadata?.cid;
   const { prompt, files } = buildWebPromptForTurn(params, isFreshThread, opts.activeTools);
-  const requestId = createId('webreq');
   const hasTools = Boolean(params.tools && params.tools.length > 0);
 
-  return new Promise<StreamGenerateResult>((resolve, reject) => {
-    let settled = false;
-    let streamedCleanLength = 0;
-
-    const cleanup = () => {
-      chrome.runtime.onMessage.removeListener(onMessage);
-      signal?.removeEventListener('abort', onAbort);
-    };
-
-    const onAbort = () => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      chrome.tabs.sendMessage(tabId, { type: 'GEMINI_WEB_ABORT', requestId }).catch(() => {});
-      reject(new DOMException('Aborted', 'AbortError'));
-    };
-
-    if (signal?.aborted) {
-      onAbort();
-      return;
+  const uploadedFiles: Array<{ uploadId: string; fileName: string }> = [];
+  if (files.length > 0) {
+    for (const file of files) {
+      uploadedFiles.push(await uploadFileToGeminiWeb(session, file, signal));
     }
-    signal?.addEventListener('abort', onAbort, { once: true });
+  }
 
-    const onMessage = (msg: unknown) => {
-      if (!msg || typeof msg !== 'object') return;
-      const m = msg as {
-        type?: string;
-        requestId?: string;
-        delta?: string;
-        fullText?: string;
-        generatedImages?: Array<{ url: string; alt?: string }>;
-        threadUrl?: string;
-        error?: string;
-        needsSignIn?: boolean;
-      };
-      if (m.requestId !== requestId) return;
+  let selectedModel = resolveWebModel(session.models, opts.webModel);
+  let lastError: unknown;
 
-      if (m.type === 'GEMINI_WEB_DELTA' && typeof m.fullText === 'string') {
-        if (!hasTools) {
-          const delta = m.fullText.slice(streamedCleanLength);
-          if (delta) {
-            streamedCleanLength = m.fullText.length;
-            callbacks.onTextDelta?.(delta);
-          }
-        } else {
-          const fenceStart = m.fullText.indexOf('```gemini_tool');
-          const safePrefix =
-            fenceStart === -1 ? m.fullText : m.fullText.slice(0, fenceStart).trimEnd();
-          if (safePrefix.length > streamedCleanLength) {
-            const delta = safePrefix.slice(streamedCleanLength);
-            streamedCleanLength = safePrefix.length;
-            callbacks.onTextDelta?.(delta);
-          }
-        }
-      } else if (m.type === 'GEMINI_WEB_DONE') {
-        if (settled) return;
-        settled = true;
-        cleanup();
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
 
-        const fullText = m.fullText || '';
-        const parsed = hasTools
-          ? parseWebToolResponse(fullText)
-          : { cleanText: fullText.trim(), functionCalls: [] };
-
-        if (parsed.cleanText.length > streamedCleanLength) {
-          callbacks.onTextDelta?.(parsed.cleanText.slice(streamedCleanLength));
-        }
-
-        for (const fc of parsed.functionCalls) {
-          callbacks.onFunctionCall?.(fc);
-        }
-
-        const rawModelParts: GeminiPart[] = [];
-        if (parsed.cleanText) rawModelParts.push({ text: parsed.cleanText });
-        for (const fc of parsed.functionCalls) {
-          rawModelParts.push({ functionCall: fc });
-        }
-
-        resolve({
-          rawModelParts,
-          functionCalls: parsed.functionCalls,
-          text: parsed.cleanText,
-          thought: '',
-          finishReason: 'STOP',
-          generatedImages: m.generatedImages,
-          webThreadUrl: m.threadUrl,
-        });
-      } else if (m.type === 'GEMINI_WEB_ERROR') {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        if (m.needsSignIn) {
-          lastWebStatus = {
-            ...lastWebStatus,
-            state: 'needs_signin',
-            tabId,
-            message: m.error || 'Please sign in to Gemini in Chrome.',
-          };
-          opts.onStatusChange?.(lastWebStatus);
-        }
-        reject(new Error(m.error || 'Gemini Web bridge failed.'));
-      }
-    };
-
-    chrome.runtime.onMessage.addListener(onMessage);
-
-    chrome.tabs
-      .sendMessage(tabId, {
-        type: 'GEMINI_WEB_SEND',
-        requestId,
+    try {
+      const attemptResult = await executeStreamAttempt({
+        session,
         prompt,
-        files,
-        modelName: opts.webModel,
-        tools: opts.activeTools,
-        stabilityMs: opts.stabilityMs ?? (webUrl !== DEFAULT_GEMINI_WEB_URL ? 250 : 900),
-      })
-      .catch((err) => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        reject(err instanceof Error ? err : new Error(String(err)));
+        uploadedFiles,
+        existingMetadata: opts.existingWebChatMetadata,
+        model: selectedModel,
+        activeTools: opts.activeTools,
+        hasTools,
+        callbacks,
+        signal,
       });
-  });
+
+      const parsed = hasTools
+        ? parseWebToolResponse(attemptResult.fullText)
+        : { cleanText: attemptResult.fullText.trim(), functionCalls: [] };
+
+      for (const fc of parsed.functionCalls) {
+        callbacks.onFunctionCall?.(fc);
+      }
+
+      const rawModelParts: GeminiPart[] = [];
+      if (parsed.cleanText) rawModelParts.push({ text: parsed.cleanText });
+      for (const fc of parsed.functionCalls) {
+        rawModelParts.push({ functionCall: fc });
+      }
+
+      const cid = attemptResult.metadata?.cid;
+      return {
+        rawModelParts,
+        functionCalls: parsed.functionCalls,
+        text: parsed.cleanText,
+        thought: attemptResult.fullThought,
+        finishReason: 'STOP',
+        generatedImages: attemptResult.generatedImages,
+        webThreadUrl: cid ? session.endpoints.threadUrlForCid(cid) : opts.existingWebThreadUrl,
+        webChatMetadata: attemptResult.metadata,
+      };
+    } catch (err) {
+      lastError = err;
+      if (err instanceof RetryableStreamError) {
+        if (err.kind === 'auth' && attempt === 0) {
+          cachedSession = null;
+          const refreshed = await initGeminiWebSession(webUrl, true, signal);
+          opts.onStatusChange?.(lastWebStatus);
+          if (!refreshed) {
+            throw new Error(
+              lastWebStatus.message || 'Sign in to Gemini at gemini.google.com in Chrome, then retry.'
+            );
+          }
+          session = refreshed;
+          continue;
+        }
+        if (err.kind === 'model_header') {
+          selectedModel = null;
+          continue;
+        }
+        if (err.kind === 'transient') {
+          await new Promise((r) => setTimeout(r, 500));
+          continue;
+        }
+      }
+      throw err;
+    }
+  }
+
+  throw lastError instanceof Error ? lastError : new Error('Gemini Web request failed.');
 }

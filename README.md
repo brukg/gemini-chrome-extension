@@ -2,13 +2,13 @@
 
 An unofficial, open-source Chrome Manifest V3 extension that lets you use **Google Gemini in any browser tab** via Chrome's **Side Panel** — just like Claude in Chrome, **with zero API key required**.
 
-It uses your already signed-in `gemini.google.com` Google session in a dedicated background tab by default (keeping your other Gemini tabs untouched), and also supports Chrome Built-in AI (Gemini Nano) or an optional Gemini API key.
+It uses your already signed-in `gemini.google.com` Google session directly in the background by default (zero extra tabs opened, keeping your existing Gemini tabs untouched), and also supports Chrome Built-in AI (Gemini Nano) or an optional Gemini API key.
 
 ## Highlights
 
-- **Zero API Key Required (Default)**: Connects automatically to your active signed-in `https://gemini.google.com/app` session in an isolated, pinned background tab with separate per-chat threads.
+- **Zero API Key & Zero Extra Tabs (Default)**: Connects directly in the background to your signed-in `https://gemini.google.com/app` session with separate per-chat threads.
 - **Header Model Switcher**:
-  - In **Gemini Web** mode: switch live between **Fast**, **Thinking**, and **Pro** (or sync models directly from `gemini.google.com`'s `<bard-mode-switcher>`).
+  - In **Gemini Web** mode: switch live between **Fast**, **Thinking**, and **Pro** (or sync models directly from your signed-in Gemini account).
   - Switch in one click between **Gemini Web**, **Chrome Built-in AI (Gemini Nano)**, and **Gemini API Key** (`gemini-3.8-flash`, `gemini-4-carbon`, `gemini-4-neon`, custom models + Thinking Level).
 - **Rich `+` Add & Tools Menu**:
   - **Add Files & Media**: Upload images, PDFs, code, CSV, Markdown, or text files; paste images/text from clipboard; or open **Add from Google Drive** in Gemini Web.

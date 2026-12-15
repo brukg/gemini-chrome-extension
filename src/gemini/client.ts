@@ -7,6 +7,7 @@ import type {
   GeminiUsageMetadata,
   ModelOption,
   ThinkingLevel,
+  WebChatMetadata,
 } from '../shared/types';
 
 export interface StreamGenerateParams {
@@ -36,6 +37,7 @@ export interface StreamGenerateResult {
   usage?: GeminiUsageMetadata;
   generatedImages?: Array<{ url: string; alt?: string }>;
   webThreadUrl?: string;
+  webChatMetadata?: WebChatMetadata;
 }
 
 interface RawGeminiSseChunk {

@@ -153,7 +153,7 @@ export function SettingsPanel({
                 </span>
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                Opens its own dedicated pinned background Gemini tab and keeps separate per-chat threads so your other Gemini tabs stay untouched.
+                Runs directly in the background using your signed-in Chrome Gemini session — zero tabs opened, with isolated per-chat threads.
               </p>
             </div>
           </button>

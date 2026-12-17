@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Side Panel Agent for Gemini",
   "short_name": "Gemini Panel",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Unofficial Chrome Side Panel assistant and browser agent for Google Gemini — chat, inspect, and automate across any tab.",
   "permissions": [
     "sidePanel",

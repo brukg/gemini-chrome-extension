@@ -406,16 +406,38 @@ export function SettingsPanel({
         <div>
           <div className="flex items-center justify-between mb-1">
             <label className="text-[11px] text-slate-500">Max Agent Steps per Turn</label>
-            <span className="font-semibold">{settings.maxSteps}</span>
+            <div className="flex items-center gap-2">
+              <label className="flex items-center gap-1 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={!settings.maxSteps || settings.maxSteps <= 0}
+                  onChange={(e) =>
+                    onUpdateSettings({ maxSteps: e.target.checked ? 0 : 100 })
+                  }
+                  className="rounded border-slate-300"
+                />
+                Unlimited
+              </label>
+              <span className="font-semibold">
+                {!settings.maxSteps || settings.maxSteps <= 0 ? 'Unlimited' : settings.maxSteps}
+              </span>
+            </div>
           </div>
-          <input
-            type="range"
-            min={5}
-            max={100}
-            value={settings.maxSteps}
-            onChange={(e) => onUpdateSettings({ maxSteps: Number(e.target.value) })}
-            className="w-full"
-          />
+          {!settings.maxSteps || settings.maxSteps <= 0 ? (
+            <p className="text-[11px] text-slate-400">
+              Runs until the task is complete or you click Stop.
+            </p>
+          ) : (
+            <input
+              type="range"
+              min={5}
+              max={500}
+              step={5}
+              value={Math.min(Math.max(settings.maxSteps, 5), 500)}
+              onChange={(e) => onUpdateSettings({ maxSteps: Number(e.target.value) })}
+              className="w-full"
+            />
+          )}
         </div>
 
         <label className="flex items-start gap-2 cursor-pointer">

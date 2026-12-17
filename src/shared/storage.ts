@@ -32,7 +32,8 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   enableCdp: false,
   autoAttachPageContext: true,
   floatingSelectionToolbar: true,
-  maxSteps: 40,
+  maxSteps: 0,
+  maxStepsVersion: 2,
   theme: 'system',
   sitePermissions: {},
   blockedDomains: [],
@@ -123,9 +124,15 @@ async function storageSet<T>(key: string, value: T): Promise<void> {
 
 export async function getSettings(): Promise<ExtensionSettings> {
   const saved = await storageGet<Partial<ExtensionSettings>>(STORAGE_KEYS.SETTINGS, {});
+  const migratedMaxSteps =
+    (saved.maxStepsVersion ?? 0) < 2 && (saved.maxSteps === 25 || saved.maxSteps === 40)
+      ? 0
+      : saved.maxSteps;
   return {
     ...DEFAULT_SETTINGS,
     ...saved,
+    maxSteps: migratedMaxSteps ?? DEFAULT_SETTINGS.maxSteps,
+    maxStepsVersion: 2,
     sitePermissions: { ...DEFAULT_SETTINGS.sitePermissions, ...(saved.sitePermissions ?? {}) },
     blockedDomains: Array.isArray(saved.blockedDomains) ? saved.blockedDomains : [],
     customModels: Array.isArray(saved.customModels) ? saved.customModels : [],
@@ -139,6 +146,7 @@ export async function saveSettings(partial: Partial<ExtensionSettings>): Promise
   const next: ExtensionSettings = {
     ...current,
     ...partial,
+    maxStepsVersion: 2,
     sitePermissions: partial.sitePermissions ?? current.sitePermissions,
     blockedDomains: partial.blockedDomains ?? current.blockedDomains,
     customModels: partial.customModels ?? current.customModels,

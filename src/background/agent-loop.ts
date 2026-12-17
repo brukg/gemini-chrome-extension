@@ -105,7 +105,10 @@ export async function runAgentTurn(
   });
 
   const tools = mode === 'agent' ? ALL_TOOL_DECLARATIONS : [];
-  const maxSteps = Math.max(1, Math.min(settings.maxSteps || 40, 100));
+  const isUnlimited = !settings.maxSteps || settings.maxSteps <= 0;
+  const maxSteps = isUnlimited
+    ? Number.POSITIVE_INFINITY
+    : Math.max(1, Math.min(settings.maxSteps, 1000));
 
   try {
     if (mode === 'agent') {
@@ -129,7 +132,7 @@ export async function runAgentTurn(
           systemPrompt,
           tools,
           thinkingLevel: settings.thinkingLevel,
-          remainingSteps: maxSteps - stepIndex,
+          remainingSteps: isUnlimited ? undefined : maxSteps - stepIndex,
         },
         {
           onTextDelta: (delta) => {
@@ -237,7 +240,7 @@ export async function runAgentTurn(
         break;
       }
 
-      if (stepIndex === maxSteps - 1) {
+      if (!isUnlimited && stepIndex === maxSteps - 1) {
         modelMsg.text += `\n\n_Reached maximum autonomous step limit (${maxSteps})._`;
       }
     }

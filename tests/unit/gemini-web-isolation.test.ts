@@ -467,7 +467,7 @@ describe('gemini-web zero-tab background isolation', () => {
         contents: [{ role: 'user', parts: [{ text: 'Click Domains tab' }] }],
       }
     );
-    expect(sentPrompts[1].prompt).toContain('[Agent Mode Active — Live Browser Tools Enabled]');
+    expect(sentPrompts[1].prompt).toContain('[Agent Mode Active - Live Browser Tools Enabled]');
 
     // 3. 1100 retry that clears activeMetadata -> rebuilds prompt WITH full AVAILABLE TOOLS!
     let retryCount = 0;

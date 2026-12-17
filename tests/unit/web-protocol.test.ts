@@ -48,7 +48,7 @@ describe('web-protocol', () => {
     expect(bootstrap).toContain('```gemini_tool');
     expect(bootstrap).toContain('LIVE CHROME EXTENSION BROWSER AGENT RUNNER');
     expect(bootstrap).toContain('NEVER claim you cannot click buttons');
-    expect(bootstrap).toContain('NO small 3-to-5 tool-call limit');
+    expect(bootstrap).toContain('NO tool-call limit per turn');
     expect(bootstrap).toContain('pageSnapshot');
 
     const reminder = buildWebAgentTurnReminder(ALL_TOOL_DECLARATIONS);
@@ -65,6 +65,11 @@ describe('web-protocol', () => {
     expect(resultPrompt).toContain('37 tool steps remaining');
     expect(resultPrompt).toContain('Do NOT stop early or say you reached a tool-call limit');
     expect(resultPrompt).toContain('Never tell the user you lack browser tools');
+
+    const unlimitedResultPrompt = formatWebToolResultPrompt([
+      { id: '2', name: 'click_element', response: { ok: true } },
+    ]);
+    expect(unlimitedResultPrompt).toContain('UNLIMITED tool steps remaining');
   });
 
   it('parses tool/arguments/parameters key variants cleanly', () => {

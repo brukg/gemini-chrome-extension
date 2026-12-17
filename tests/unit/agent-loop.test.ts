@@ -175,6 +175,63 @@ describe('agent-loop', () => {
     expect(conv.uiMessages[1].text).toContain('maximum autonomous step limit (3)');
   });
 
+  it('supports unlimited steps when settings.maxSteps is 0', async () => {
+    let callCount = 0;
+    const seenRemainingSteps: Array<number | undefined> = [];
+
+    const streamGenerate = vi.fn(async (params, callbacks) => {
+      callCount += 1;
+      seenRemainingSteps.push(params.remainingSteps);
+      if (callCount <= 55) {
+        return {
+          rawModelParts: [{ functionCall: { name: 'read_page', args: {} } }],
+          functionCalls: [{ name: 'read_page', args: {} }],
+          text: '',
+          thought: '',
+        };
+      }
+      callbacks.onTextDelta('Completed 55 tool steps.');
+      return {
+        rawModelParts: [{ text: 'Completed 55 tool steps.' }],
+        functionCalls: [],
+        text: 'Completed 55 tool steps.',
+        thought: '',
+      };
+    });
+
+    const executeTool = vi.fn(async () => ({
+      ok: true,
+      risk: 'read' as const,
+      data: { tree: '' },
+    }));
+
+    const conv = await runAgentTurn(
+      {
+        streamGenerate,
+        executeTool,
+        setOverlay: async () => {},
+        saveConversation: async () => {},
+      },
+      {
+        conversation: makeConv(),
+        userText: 'Unlimited loop test',
+        attachments: [],
+        mode: 'agent',
+        model: 'gemini-3.8-flash',
+        settings: { ...DEFAULT_SETTINGS, maxSteps: 0 },
+        activeTab: null,
+        attachedTabs: [],
+        signal: new AbortController().signal,
+      }
+    );
+
+    expect(streamGenerate).toHaveBeenCalledTimes(56);
+    expect(executeTool).toHaveBeenCalledTimes(55);
+    expect(seenRemainingSteps.every((v) => v === undefined)).toBe(true);
+    expect(conv.uiMessages[1].text).toBe('Completed 55 tool steps.');
+    expect(conv.uiMessages[1].text).not.toContain('maximum autonomous step limit');
+  });
+
   it('marks denied tools with denied status and passes denial back to Gemini', async () => {
     const sentPayloads: GeminiContent[][] = [];
 

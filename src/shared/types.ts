@@ -68,6 +68,7 @@ export interface ExtensionSettings {
   autoAttachPageContext: boolean;
   floatingSelectionToolbar: boolean;
   maxSteps: number;
+  maxStepsVersion?: number;
   theme: ThemeMode;
   sitePermissions: Record<string, SitePermissionOverride>;
   blockedDomains: string[];

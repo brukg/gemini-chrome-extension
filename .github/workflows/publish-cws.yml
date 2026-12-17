@@ -48,17 +48,22 @@ jobs:
         run: |
           set -euo pipefail
           ZIP_FILE=$(ls release/*.zip | head -n 1)
+          CWS_STAGE=$(mktemp -d)
+          unzip -q "${ZIP_FILE}" -d "${CWS_STAGE}"
+          node -e "const fs = require('node:fs'); const p = '${CWS_STAGE}/manifest.json'; const m = JSON.parse(fs.readFileSync(p, 'utf8')); delete m.key; fs.writeFileSync(p, JSON.stringify(m, null, 2) + '\n');"
+          CWS_ZIP="/tmp/cws-upload.zip"
+          (cd "${CWS_STAGE}" && zip -r -q "${CWS_ZIP}" .)
           ACCESS_TOKEN=$(curl -sS -X POST "https://oauth2.googleapis.com/token" \
             -d "client_id=${CWS_CLIENT_ID}" \
             -d "client_secret=${CWS_CLIENT_SECRET}" \
             -d "refresh_token=${CWS_REFRESH_TOKEN}" \
             -d "grant_type=refresh_token" | node -e "const d = JSON.parse(require('fs').readFileSync(0,'utf8')); if(!d.access_token) process.exit(1); console.log(d.access_token);")
 
-          echo "Uploading ${ZIP_FILE} to Chrome Web Store item ${CWS_EXTENSION_ID}..."
+          echo "Uploading ${CWS_ZIP} (derived from ${ZIP_FILE}) to Chrome Web Store item ${CWS_EXTENSION_ID}..."
           curl -sS -f -X PUT \
             -H "Authorization: Bearer ${ACCESS_TOKEN}" \
             -H "x-goog-api-version: 2" \
-            -T "${ZIP_FILE}" \
+            -T "${CWS_ZIP}" \
             "https://www.googleapis.com/upload/chromewebstore/v1.1/items/${CWS_EXTENSION_ID}"
 
           echo "Publishing item ${CWS_EXTENSION_ID}..."

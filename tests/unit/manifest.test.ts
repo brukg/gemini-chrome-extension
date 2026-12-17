@@ -11,6 +11,7 @@ describe('Chrome Web Store manifest compliance', () => {
     ) as {
       manifest_version: number;
       name: string;
+      key?: string;
       description: string;
       permissions: string[];
       optional_permissions?: string[];
@@ -18,6 +19,8 @@ describe('Chrome Web Store manifest compliance', () => {
 
     expect(manifest.manifest_version).toBe(3);
     expect(manifest.name).toBe('Side Panel Agent for Gemini');
+    expect(typeof manifest.key).toBe('string');
+    expect((manifest.key ?? '').length).toBeGreaterThan(100);
     expect(manifest.description.length).toBeLessThanOrEqual(132);
     expect(manifest.permissions).not.toContain('debugger');
     expect(manifest.optional_permissions).toContain('debugger');

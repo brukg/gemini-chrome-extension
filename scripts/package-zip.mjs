@@ -9,11 +9,10 @@ const ROOT = path.resolve(__dirname, '..');
 const DIST = path.join(ROOT, 'dist');
 const RELEASE_DIR = path.join(ROOT, 'release');
 
-const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 await runBuild();
 
 fs.mkdirSync(RELEASE_DIR, { recursive: true });
-const outZip = path.join(RELEASE_DIR, `side-panel-agent-for-gemini-v${pkg.version}.zip`);
+const outZip = path.join(RELEASE_DIR, 'side-panel-agent-for-gemini.zip');
 if (fs.existsSync(outZip)) {
   fs.unlinkSync(outZip);
 }

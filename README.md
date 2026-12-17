@@ -30,9 +30,9 @@ It uses your already signed-in `gemini.google.com` Google session directly in th
 
 ## Install
 
-### Option 1: Quick Install (Pre-Built Release — Recommended, No Node.js Required)
+### Option 1: Quick Install (Pre-Built Release - Recommended, No Node.js Required)
 
-1. Download the latest `side-panel-agent-for-gemini-v*.zip` from [GitHub Releases](https://github.com/brukg/gemini-chrome-extension/releases/latest) and unzip it into a folder.
+1. Download `side-panel-agent-for-gemini.zip` from [GitHub Releases](https://github.com/brukg/gemini-chrome-extension/releases/latest) and unzip it into a folder (extract over the same folder when updating).
 2. Open `chrome://extensions` in Google Chrome and enable **Developer mode** (top right).
 3. Click **Load unpacked** and select the unzipped folder.
 4. Make sure you are signed into [gemini.google.com](https://gemini.google.com) in Chrome, then click the **Side Panel Agent for Gemini** toolbar icon or press `Alt+G`.
@@ -76,7 +76,7 @@ npm test             # Vitest unit test suite
 npm run build        # Production Vite + esbuild bundle in dist/
 npm run test:e2e     # Real Chromium extension E2E test (under xvfb-run)
 npm run store-assets # Generate Chrome Web Store 1280x800 & 440x280 RGB assets
-npm run package      # Creates release/side-panel-agent-for-gemini-v<version>.zip
+npm run package      # Creates release/side-panel-agent-for-gemini.zip
 ```
 
 ## License

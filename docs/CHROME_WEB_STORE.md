@@ -17,12 +17,12 @@ This document contains everything required to submit **Side Panel Agent for Gemi
 ```bash
 npm run typecheck
 npm test
-npm run package        # Outputs release/side-panel-agent-for-gemini-v1.0.0.zip
+npm run package        # Outputs release/side-panel-agent-for-gemini.zip
 npm run store-assets   # Outputs 24-bit RGB screenshots & promo tile in store-assets/
 ```
 
 Upload:
-- **Package ZIP**: `release/side-panel-agent-for-gemini-v1.0.0.zip`
+- **Package ZIP**: `release/side-panel-agent-for-gemini.zip`
 - **Icon**: `public/icons/icon-128.png` (`128×128`)
 - **Screenshots (`1280×800`, 24-bit RGB PNG)**:
   - `store-assets/screenshot-1-sidepanel-1280x800.png`

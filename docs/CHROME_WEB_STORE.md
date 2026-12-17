@@ -8,7 +8,7 @@ This document contains everything required to submit **Side Panel Agent for Gemi
 
 1. Register a Chrome Web Store Developer account at `https://chrome.google.com/webstore/devconsole` (one-time **$5 USD** registration fee, 2-Step Verification required).
 2. Verify your contact email in the **Account** tab of the Developer Dashboard.
-3. Host `PRIVACY.md` at a public URL (e.g., `https://raw.githubusercontent.com/<user>/<repo>/main/PRIVACY.md` or GitHub Pages) and paste that URL into the **Privacy Policy** field.
+3. Host `PRIVACY.md` at a public URL (`https://raw.githubusercontent.com/brukg/gemini-chrome-extension/main/PRIVACY.md`) and paste that URL into the **Privacy Policy** field.
 
 ---
 
@@ -17,12 +17,12 @@ This document contains everything required to submit **Side Panel Agent for Gemi
 ```bash
 npm run typecheck
 npm test
-npm run package        # Outputs release/side-panel-agent-for-gemini.zip
+npm run package:cws    # Outputs release/side-panel-agent-for-gemini-cws.zip (strips "key" for CWS)
 npm run store-assets   # Outputs 24-bit RGB screenshots & promo tile in store-assets/
 ```
 
 Upload:
-- **Package ZIP**: `release/side-panel-agent-for-gemini.zip`
+- **Package ZIP**: `release/side-panel-agent-for-gemini-cws.zip` (note: `"key"` is stripped from `manifest.json` as required by the Chrome Web Store; use `release/side-panel-agent-for-gemini.zip` for direct GitHub Release sideloading)
 - **Icon**: `public/icons/icon-128.png` (`128×128`)
 - **Screenshots (`1280×800`, 24-bit RGB PNG)**:
   - `store-assets/screenshot-1-sidepanel-1280x800.png`

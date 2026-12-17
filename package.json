@@ -13,6 +13,7 @@
     "test:e2e": "xvfb-run -a node tests/e2e/run-e2e.mjs",
     "store-assets": "xvfb-run -s '-screen 0 1440x1080x24' -a node scripts/generate-store-assets.mjs",
     "package": "node scripts/package-zip.mjs",
+    "package:cws": "node scripts/package-zip.mjs --cws",
     "icons": "node scripts/generate-icons.mjs"
   },
   "dependencies": {

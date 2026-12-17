@@ -411,7 +411,7 @@ export function SettingsPanel({
           <input
             type="range"
             min={5}
-            max={50}
+            max={100}
             value={settings.maxSteps}
             onChange={(e) => onUpdateSettings({ maxSteps: Number(e.target.value) })}
             className="w-full"

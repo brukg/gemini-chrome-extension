@@ -35,6 +35,9 @@ export function buildWebAgentBootstrapPrompt(
     '- Navigate to URL: `{"name": "navigate", "args": {"url": "https://example.com"}}`',
     '',
     'RULES:',
+    '- There is NO small 3-to-5 tool-call limit per turn in this extension (you have up to 40+ autonomous steps per turn). NEVER stop early or claim you "reached the tool-call limit for this turn" — keep executing until the user\'s goal is completely finished or you need human approval/help.',
+    '- `click_element`, `navigate`, `scroll_page`, `select_option`, `press_key`, and `wait` automatically return the updated `pageSnapshot` (`url`, `title`, `tree`). Reuse those fresh `[e1]`/`[e2]` refs directly instead of wasting extra `wait` or `read_page` turns.',
+    '- You may batch multiple `gemini_tool` actions with known refs in a single JSON array (`[{"name": "type_text", ...}, {"name": "click_element", ...}]`).',
     '- NEVER claim you cannot click buttons, navigate pages, or interact with the browser, and NEVER tell the user to click manually when they ask you to perform a browser action. Always output a `gemini_tool` block and STOP.',
     '- Emit ONLY valid JSON inside ```gemini_tool ... ``` blocks.',
     '- Do NOT pretend you clicked or read anything without actually emitting a ```gemini_tool block first and waiting for [Tool Result].',
@@ -49,12 +52,15 @@ export function buildWebAgentTurnReminder(tools: GeminiFunctionDeclaration[]): s
   const names = tools.map((t) => t.name).join(', ');
   return [
     '[Agent Mode Active — Live Browser Tools Enabled]',
-    `You have live browser-control tools (${names}).`,
-    'When browser inspection or interaction is needed, emit a ```gemini_tool {"name": "...", "args": {...}} ``` block and STOP. Never claim you cannot click or navigate.',
+    `You have live browser-control tools (${names}) and full multi-step execution (no 3-5 tool-call limit).`,
+    'When browser inspection or interaction is needed, emit a ```gemini_tool {"name": "...", "args": {...}} ``` block and STOP. Do NOT stop early or claim a tool-call limit — keep acting until done.',
   ].join('\n');
 }
 
-export function formatWebToolResultPrompt(results: ToolTurnResult[]): string {
+export function formatWebToolResultPrompt(
+  results: ToolTurnResult[],
+  remainingSteps?: number
+): string {
   const blocks = results.map((res) => {
     const serialized = JSON.stringify(res.response);
     const trimmed =
@@ -62,10 +68,15 @@ export function formatWebToolResultPrompt(results: ToolTurnResult[]): string {
     return `[Tool Result: ${res.name}]\n\`\`\`json\n${trimmed}\n\`\`\``;
   });
 
+  const budgetLine =
+    typeof remainingSteps === 'number'
+      ? `You still have ${remainingSteps} tool steps remaining in this turn (NO 3-5 tool-call limit).`
+      : 'You have full multi-step execution available in this turn (NO 3-5 tool-call limit).';
+
   return [
     ...blocks,
     '',
-    'Continue your browser agent task based on these tool results. If another browser action (click_element, type_text, select_option, navigate, read_page) is needed, emit a ```gemini_tool JSON block and STOP. Never tell the user you lack browser tools.',
+    `${budgetLine} Do NOT stop early or say you reached a tool-call limit. Use the fresh pageSnapshot refs above to emit the next \`\`\`gemini_tool block until the task is complete, or give your final Markdown answer when finished. Never tell the user you lack browser tools.`,
   ].join('\n');
 }
 

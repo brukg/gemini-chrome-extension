@@ -19,6 +19,7 @@ export interface StreamGenerateParams {
   tools?: GeminiFunctionDeclaration[];
   thinkingLevel?: ThinkingLevel;
   temperature?: number;
+  remainingSteps?: number;
 }
 
 export interface StreamGenerateCallbacks {

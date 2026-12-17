@@ -105,7 +105,7 @@ export async function runAgentTurn(
   });
 
   const tools = mode === 'agent' ? ALL_TOOL_DECLARATIONS : [];
-  const maxSteps = Math.max(1, Math.min(settings.maxSteps || 25, 50));
+  const maxSteps = Math.max(1, Math.min(settings.maxSteps || 40, 100));
 
   try {
     if (mode === 'agent') {
@@ -129,6 +129,7 @@ export async function runAgentTurn(
           systemPrompt,
           tools,
           thinkingLevel: settings.thinkingLevel,
+          remainingSteps: maxSteps - stepIndex,
         },
         {
           onTextDelta: (delta) => {

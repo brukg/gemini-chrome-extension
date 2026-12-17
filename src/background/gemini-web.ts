@@ -652,7 +652,7 @@ function buildWebPromptForTurn(
     }));
 
   if (toolResults.length > 0) {
-    const resultPrompt = formatWebToolResultPrompt(toolResults);
+    const resultPrompt = formatWebToolResultPrompt(toolResults, params.remainingSteps);
     if (opts.needsFullBootstrap && hasTools && params.tools) {
       const bootstrap = buildWebAgentBootstrapPrompt(params.tools, params.systemPrompt || '');
       return `${bootstrap}\n\n---\n${resultPrompt}`;

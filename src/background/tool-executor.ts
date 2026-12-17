@@ -3,6 +3,7 @@ import {
   classifyActionRisk,
   describeCaptchaHazard,
   extractHostname,
+  isRestrictedUrl,
   shouldRequireApproval,
 } from '../shared/safety';
 import type {
@@ -26,7 +27,41 @@ import {
   openNewTab,
   sendToContent,
   switchToTab,
+  waitForTabComplete,
 } from './tab-manager';
+
+async function capturePostActionSnapshot(
+  tabId: number,
+  settleMs = 300
+): Promise<Record<string, unknown> | null> {
+  try {
+    if (settleMs > 0) {
+      await new Promise((r) => setTimeout(r, settleMs));
+    }
+    let tab = await chrome.tabs.get(tabId);
+    if (tab.status === 'loading') {
+      await waitForTabComplete(tabId, 8000).catch(() => {});
+      await new Promise((r) => setTimeout(r, 150));
+      tab = await chrome.tabs.get(tabId);
+    }
+    if (isRestrictedUrl(tab.url || '')) {
+      return { url: tab.url || '', title: tab.title || '' };
+    }
+    const snapshot = await sendToContent<PageSnapshot>(tabId, {
+      type: 'SNAPSHOT_DOM',
+      maxElements: 100,
+    });
+    return {
+      url: snapshot.url,
+      title: snapshot.title,
+      tree: snapshot.tree,
+      totalInteractive: snapshot.totalInteractive,
+      scroll: snapshot.scroll,
+    };
+  } catch {
+    return null;
+  }
+}
 
 export interface ToolExecutionContext {
   runId: string;
@@ -366,7 +401,12 @@ export async function executeBrowserTool(
             args.button === 'right' || args.button === 'middle' ? args.button : 'left',
           doubleClick: Boolean(args.doubleClick),
         });
-        return { ok: true, risk: gate.risk, data: res };
+        const pageSnapshot = await capturePostActionSnapshot(tab.id, 350);
+        return {
+          ok: true,
+          risk: gate.risk,
+          data: { ...res, ...(pageSnapshot ? { pageSnapshot } : {}) },
+        };
       }
 
       case 'type_text': {
@@ -403,7 +443,12 @@ export async function executeBrowserTool(
           shift: Boolean(args.shift),
           meta: Boolean(args.meta),
         });
-        return { ok: true, risk: gate.risk, data: res };
+        const pageSnapshot = await capturePostActionSnapshot(tab.id, 250);
+        return {
+          ok: true,
+          risk: gate.risk,
+          data: { ...res, ...(pageSnapshot ? { pageSnapshot } : {}) },
+        };
       }
 
       case 'select_option': {
@@ -424,7 +469,12 @@ export async function executeBrowserTool(
           label: typeof args.label === 'string' ? args.label : undefined,
           index: typeof args.index === 'number' ? args.index : undefined,
         });
-        return { ok: true, risk: gate.risk, data: res };
+        const pageSnapshot = await capturePostActionSnapshot(tab.id, 200);
+        return {
+          ok: true,
+          risk: gate.risk,
+          data: { ...res, ...(pageSnapshot ? { pageSnapshot } : {}) },
+        };
       }
 
       case 'scroll_page': {
@@ -448,7 +498,12 @@ export async function executeBrowserTool(
           amount: typeof args.amount === 'number' ? args.amount : undefined,
           ref: typeof args.ref === 'string' ? args.ref : undefined,
         });
-        return { ok: true, risk: gate.risk, data: res };
+        const pageSnapshot = await capturePostActionSnapshot(tab.id, 200);
+        return {
+          ok: true,
+          risk: gate.risk,
+          data: { ...res, ...(pageSnapshot ? { pageSnapshot } : {}) },
+        };
       }
 
       case 'hover_element': {
@@ -480,7 +535,12 @@ export async function executeBrowserTool(
           selector: typeof args.selector === 'string' ? args.selector : undefined,
           text: typeof args.text === 'string' ? args.text : undefined,
         });
-        return { ok: true, risk: 'read', data: res };
+        const pageSnapshot = await capturePostActionSnapshot(tab.id, 0);
+        return {
+          ok: true,
+          risk: 'read',
+          data: { ...res, ...(pageSnapshot ? { pageSnapshot } : {}) },
+        };
       }
 
       case 'navigate': {
@@ -495,7 +555,12 @@ export async function executeBrowserTool(
         }
         const updatedTab = await navigateTab(tab.id, { url, action });
         ctx.setActiveTabId(updatedTab.id);
-        return { ok: true, risk: gate.risk, data: { tab: updatedTab } };
+        const pageSnapshot = await capturePostActionSnapshot(updatedTab.id, 200);
+        return {
+          ok: true,
+          risk: gate.risk,
+          data: { tab: updatedTab, ...(pageSnapshot ? { pageSnapshot } : {}) },
+        };
       }
 
       case 'evaluate_js': {

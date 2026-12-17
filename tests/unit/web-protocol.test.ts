@@ -48,16 +48,22 @@ describe('web-protocol', () => {
     expect(bootstrap).toContain('```gemini_tool');
     expect(bootstrap).toContain('LIVE CHROME EXTENSION BROWSER AGENT RUNNER');
     expect(bootstrap).toContain('NEVER claim you cannot click buttons');
+    expect(bootstrap).toContain('NO small 3-to-5 tool-call limit');
+    expect(bootstrap).toContain('pageSnapshot');
 
     const reminder = buildWebAgentTurnReminder(ALL_TOOL_DECLARATIONS);
     expect(reminder).toContain('Agent Mode Active');
     expect(reminder).toContain('click_element');
+    expect(reminder).toContain('keep acting until done');
 
-    const resultPrompt = formatWebToolResultPrompt([
-      { id: '1', name: 'read_page', response: { ok: true, tree: '[e1] button "Go"' } },
-    ]);
+    const resultPrompt = formatWebToolResultPrompt(
+      [{ id: '1', name: 'read_page', response: { ok: true, tree: '[e1] button "Go"' } }],
+      37
+    );
     expect(resultPrompt).toContain('[Tool Result: read_page]');
     expect(resultPrompt).toContain('[e1] button');
+    expect(resultPrompt).toContain('37 tool steps remaining');
+    expect(resultPrompt).toContain('Do NOT stop early or say you reached a tool-call limit');
     expect(resultPrompt).toContain('Never tell the user you lack browser tools');
   });
 

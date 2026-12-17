@@ -32,7 +32,7 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   enableCdp: false,
   autoAttachPageContext: true,
   floatingSelectionToolbar: true,
-  maxSteps: 25,
+  maxSteps: 40,
   theme: 'system',
   sitePermissions: {},
   blockedDomains: [],

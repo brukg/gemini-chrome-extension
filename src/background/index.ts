@@ -289,8 +289,8 @@ async function handleSendMessage(msg: Extract<PanelToBackgroundMessage, { type: 
 
   try {
     const streamProvider = createStreamProvider(effectiveSettings, conversation.id, {
-      existingWebThreadUrl: conversation.webThreadUrl,
-      existingWebChatMetadata: conversation.webChatMetadata,
+      getWebThreadUrl: () => conversation!.webThreadUrl,
+      getWebChatMetadata: () => conversation!.webChatMetadata,
       webModel: msg.webModel || effectiveSettings.webModel,
       activeTools: msg.activeTools,
       onWebStatusChange: (status) => {

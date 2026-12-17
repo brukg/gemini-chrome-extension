@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ALL_TOOL_DECLARATIONS } from '../../src/gemini/tools';
 import {
   buildWebAgentBootstrapPrompt,
+  buildWebAgentTurnReminder,
   formatWebToolResultPrompt,
   parseWebToolResponse,
 } from '../../src/gemini/web-protocol';
@@ -41,15 +42,42 @@ describe('web-protocol', () => {
     expect(parsed.functionCalls[0].args).toEqual({ ref: 'e1', text: 'Alice' });
   });
 
-  it('builds bootstrap prompt and formats tool results cleanly', () => {
+  it('builds bootstrap prompt, turn reminder, and formats tool results cleanly', () => {
     const bootstrap = buildWebAgentBootstrapPrompt(ALL_TOOL_DECLARATIONS, 'ACTIVE TAB: Demo');
     expect(bootstrap).toContain('read_page');
     expect(bootstrap).toContain('```gemini_tool');
+    expect(bootstrap).toContain('LIVE CHROME EXTENSION BROWSER AGENT RUNNER');
+    expect(bootstrap).toContain('NEVER claim you cannot click buttons');
+
+    const reminder = buildWebAgentTurnReminder(ALL_TOOL_DECLARATIONS);
+    expect(reminder).toContain('Agent Mode Active');
+    expect(reminder).toContain('click_element');
 
     const resultPrompt = formatWebToolResultPrompt([
       { id: '1', name: 'read_page', response: { ok: true, tree: '[e1] button "Go"' } },
     ]);
     expect(resultPrompt).toContain('[Tool Result: read_page]');
     expect(resultPrompt).toContain('[e1] button');
+    expect(resultPrompt).toContain('Never tell the user you lack browser tools');
+  });
+
+  it('parses tool/arguments/parameters key variants cleanly', () => {
+    const raw = [
+      '```json',
+      '{"tool": "click_element", "arguments": {"ref": "e9"}}',
+      '```',
+      '',
+      '```gemini_tool',
+      '{"name": "navigate", "parameters": {"url": "https://example.com"}}',
+      '```',
+    ].join('\n');
+
+    const parsed = parseWebToolResponse(raw);
+    expect(parsed.functionCalls).toHaveLength(2);
+    expect(parsed.functionCalls[0]).toMatchObject({ name: 'click_element', args: { ref: 'e9' } });
+    expect(parsed.functionCalls[1]).toMatchObject({
+      name: 'navigate',
+      args: { url: 'https://example.com' },
+    });
   });
 });

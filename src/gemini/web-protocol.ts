@@ -18,22 +18,39 @@ export function buildWebAgentBootstrapPrompt(
     .join('\n');
 
   return [
+    'YOU ARE CONNECTED TO A LIVE CHROME EXTENSION BROWSER AGENT RUNNER.',
+    'You DO have full browser-control tools in this session: whenever you output a fenced `gemini_tool` JSON block, the Chrome extension intercepts it, executes the real browser action (reading DOM, clicking, typing, selecting, scrolling, navigating, taking screenshots, managing tabs) in the user\'s active tab, and immediately sends back `[Tool Result: ...]`.',
+    '',
     'SYSTEM INSTRUCTIONS FOR BROWSER ASSISTANT:',
     systemPrompt,
     '',
     'HOW TO CALL BROWSER TOOLS:',
-    'When you need to inspect or interact with the user\'s active browser tab, output one or more fenced `gemini_tool` JSON blocks and STOP so the extension can execute them and send you the results:',
+    'Output one or more fenced `gemini_tool` JSON blocks and STOP so the extension executes them and sends you `[Tool Result: ...]`:',
     '```gemini_tool',
     '{"name": "read_page", "args": {}}',
     '```',
+    'Examples:',
+    '- Click element ref: `{"name": "click_element", "args": {"ref": "e12"}}`',
+    '- Type into input ref: `{"name": "type_text", "args": {"ref": "e5", "text": "hello", "pressEnter": false}}`',
+    '- Navigate to URL: `{"name": "navigate", "args": {"url": "https://example.com"}}`',
     '',
     'RULES:',
+    '- NEVER claim you cannot click buttons, navigate pages, or interact with the browser, and NEVER tell the user to click manually when they ask you to perform a browser action. Always output a `gemini_tool` block and STOP.',
     '- Emit ONLY valid JSON inside ```gemini_tool ... ``` blocks.',
     '- Do NOT pretend you clicked or read anything without actually emitting a ```gemini_tool block first and waiting for [Tool Result].',
     '- When you have completed the task or are answering the user directly, respond in clear Markdown with NO ```gemini_tool block.',
     '',
     'AVAILABLE TOOLS:',
     toolSummaries,
+  ].join('\n');
+}
+
+export function buildWebAgentTurnReminder(tools: GeminiFunctionDeclaration[]): string {
+  const names = tools.map((t) => t.name).join(', ');
+  return [
+    '[Agent Mode Active — Live Browser Tools Enabled]',
+    `You have live browser-control tools (${names}).`,
+    'When browser inspection or interaction is needed, emit a ```gemini_tool {"name": "...", "args": {...}} ``` block and STOP. Never claim you cannot click or navigate.',
   ].join('\n');
 }
 
@@ -48,7 +65,7 @@ export function formatWebToolResultPrompt(results: ToolTurnResult[]): string {
   return [
     ...blocks,
     '',
-    'Continue based on these tool results. Emit another ```gemini_tool block if another browser action is needed, or provide your final Markdown response.',
+    'Continue your browser agent task based on these tool results. If another browser action (click_element, type_text, select_option, navigate, read_page) is needed, emit a ```gemini_tool JSON block and STOP. Never tell the user you lack browser tools.',
   ].join('\n');
 }
 
@@ -59,11 +76,13 @@ function normalizeParsedToolPayload(parsed: unknown, knownTools: Set<string>): G
   for (const item of items) {
     if (!item || typeof item !== 'object') continue;
     const obj = item as Record<string, unknown>;
-    const name = typeof obj.name === 'string' ? obj.name.trim() : '';
+    const rawName = obj.name ?? obj.tool ?? obj.function;
+    const name = typeof rawName === 'string' ? rawName.trim() : '';
     if (!name || !knownTools.has(name)) continue;
+    const rawArgs = obj.args ?? obj.arguments ?? obj.parameters;
     const args =
-      obj.args && typeof obj.args === 'object' && !Array.isArray(obj.args)
-        ? (obj.args as Record<string, unknown>)
+      rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)
+        ? (rawArgs as Record<string, unknown>)
         : {};
     calls.push({
       id: `webcall_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -96,8 +115,8 @@ export function parseWebToolResponse(
     const inner = (match[2] || '').trim();
     if (!inner) continue;
 
-    // For ```json or bare ``` fences, only parse as a tool call if explicitly gemini_tool or looks like { "name": ... }
-    if (lang !== 'gemini_tool' && !inner.includes('"name"')) {
+    // For ```json or bare ``` fences, only parse as a tool call if explicitly gemini_tool or looks like a tool call object
+    if (lang !== 'gemini_tool' && !inner.includes('"name"') && !inner.includes('"tool"')) {
       continue;
     }
 

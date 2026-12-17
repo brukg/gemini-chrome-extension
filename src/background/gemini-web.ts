@@ -22,6 +22,7 @@ import {
 } from '../gemini/web-http';
 import {
   buildWebAgentBootstrapPrompt,
+  buildWebAgentTurnReminder,
   formatWebToolResultPrompt,
   parseWebToolResponse,
 } from '../gemini/web-protocol';
@@ -607,21 +608,10 @@ async function uploadFileToGeminiWeb(
   return { uploadId, fileName, mimeType };
 }
 
-function buildWebPromptForTurn(
-  params: StreamGenerateParams,
-  isFreshThread: boolean,
-  activeTools: WebToolMode[] = []
-): {
-  prompt: string;
-  files: Array<{ mimeType: string; data: string; name: string }>;
-} {
-  const contents: GeminiContent[] = params.contents;
-  const lastTurn = contents[contents.length - 1];
+function extractTurnFiles(params: StreamGenerateParams): Array<{ mimeType: string; data: string; name: string }> {
+  const lastTurn = params.contents[params.contents.length - 1];
   const files: Array<{ mimeType: string; data: string; name: string }> = [];
-
-  if (!lastTurn) {
-    return { prompt: '', files };
-  }
+  if (!lastTurn) return files;
 
   for (const part of lastTurn.parts) {
     if (part.inlineData) {
@@ -638,7 +628,21 @@ function buildWebPromptForTurn(
       });
     }
   }
+  return files;
+}
 
+function buildWebPromptForTurn(
+  params: StreamGenerateParams,
+  opts: {
+    needsFullBootstrap: boolean;
+    activeTools?: WebToolMode[];
+  }
+): string {
+  const contents: GeminiContent[] = params.contents;
+  const lastTurn = contents[contents.length - 1];
+  if (!lastTurn) return '';
+
+  const hasTools = Boolean(params.tools && params.tools.length > 0);
   const toolResults = lastTurn.parts
     .filter((p) => p.functionResponse)
     .map((p) => ({
@@ -648,10 +652,12 @@ function buildWebPromptForTurn(
     }));
 
   if (toolResults.length > 0) {
-    return {
-      prompt: formatWebToolResultPrompt(toolResults),
-      files,
-    };
+    const resultPrompt = formatWebToolResultPrompt(toolResults);
+    if (opts.needsFullBootstrap && hasTools && params.tools) {
+      const bootstrap = buildWebAgentBootstrapPrompt(params.tools, params.systemPrompt || '');
+      return `${bootstrap}\n\n---\n${resultPrompt}`;
+    }
+    return resultPrompt;
   }
 
   const userText = lastTurn.parts
@@ -659,30 +665,26 @@ function buildWebPromptForTurn(
     .map((p) => p.text!)
     .join('\n\n');
 
-  const toolModeNotes = activeTools.map((t) => TOOL_MODE_HINTS[t]).filter(Boolean).join('\n');
+  const toolModeNotes = (opts.activeTools ?? [])
+    .map((t) => TOOL_MODE_HINTS[t])
+    .filter(Boolean)
+    .join('\n');
   const decoratedUserText = toolModeNotes ? `${toolModeNotes}\n\n${userText}` : userText;
 
-  if (!isFreshThread) {
-    return { prompt: decoratedUserText, files };
-  }
-
-  const hasTools = Boolean(params.tools && params.tools.length > 0);
   if (hasTools && params.tools) {
-    const bootstrap = buildWebAgentBootstrapPrompt(params.tools, params.systemPrompt || '');
-    return {
-      prompt: `${bootstrap}\n\n---\n${decoratedUserText}`,
-      files,
-    };
+    if (opts.needsFullBootstrap) {
+      const bootstrap = buildWebAgentBootstrapPrompt(params.tools, params.systemPrompt || '');
+      return `${bootstrap}\n\n---\n${decoratedUserText}`;
+    }
+    const reminder = buildWebAgentTurnReminder(params.tools);
+    return `${reminder}\n\n---\n${decoratedUserText}`;
   }
 
-  if (params.systemPrompt?.trim()) {
-    return {
-      prompt: `${params.systemPrompt.trim()}\n\n---\n${decoratedUserText}`,
-      files,
-    };
+  if (opts.needsFullBootstrap && params.systemPrompt?.trim()) {
+    return `${params.systemPrompt.trim()}\n\n---\n${decoratedUserText}`;
   }
 
-  return { prompt: decoratedUserText, files };
+  return decoratedUserText;
 }
 
 class RetryableStreamError extends Error {
@@ -902,12 +904,15 @@ async function executeStreamAttempt(opts: {
   const nextTurnIndex = opts.existingMetadata?.cid
     ? (opts.existingMetadata.turnIndex ?? 1) + 1
     : 1;
+  const toolsBootstrapped = Boolean(opts.hasTools || opts.existingMetadata?.toolsBootstrapped);
 
   return {
     fullText,
     fullThought,
     generatedImages,
-    metadata: cid ? { cid, rid, rcid, contextStr, turnIndex: nextTurnIndex } : opts.existingMetadata,
+    metadata: cid
+      ? { cid, rid, rcid, contextStr, turnIndex: nextTurnIndex, toolsBootstrapped }
+      : opts.existingMetadata,
   };
 }
 
@@ -944,8 +949,7 @@ export async function streamViaGeminiWeb(
 
   let activeMetadata = opts.existingWebChatMetadata;
   let workspaceCompat = false;
-  const isFreshThread = !activeMetadata?.cid;
-  const { prompt, files } = buildWebPromptForTurn(params, isFreshThread, opts.activeTools);
+  const files = extractTurnFiles(params);
   const hasTools = Boolean(params.tools && params.tools.length > 0);
 
   const uploadedFiles: Array<{ uploadId: string; fileName: string; mimeType?: string }> = [];
@@ -962,6 +966,13 @@ export async function streamViaGeminiWeb(
     if (signal?.aborted) {
       throw new DOMException('Aborted', 'AbortError');
     }
+
+    const needsFullBootstrap =
+      !activeMetadata?.cid || (hasTools && !activeMetadata.toolsBootstrapped);
+    const prompt = buildWebPromptForTurn(params, {
+      needsFullBootstrap,
+      activeTools: opts.activeTools,
+    });
 
     try {
       const attemptResult = await executeStreamAttempt({
@@ -992,6 +1003,13 @@ export async function streamViaGeminiWeb(
       }
 
       const cid = attemptResult.metadata?.cid;
+      const finalMetadata = attemptResult.metadata
+        ? {
+            ...attemptResult.metadata,
+            toolsBootstrapped: Boolean(hasTools || attemptResult.metadata.toolsBootstrapped),
+          }
+        : undefined;
+
       return {
         rawModelParts,
         functionCalls: parsed.functionCalls,
@@ -1000,7 +1018,7 @@ export async function streamViaGeminiWeb(
         finishReason: 'STOP',
         generatedImages: attemptResult.generatedImages,
         webThreadUrl: cid ? session.endpoints.threadUrlForCid(cid) : opts.existingWebThreadUrl,
-        webChatMetadata: attemptResult.metadata,
+        webChatMetadata: finalMetadata,
       };
     } catch (err) {
       lastError = err;

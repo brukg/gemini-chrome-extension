@@ -19,6 +19,8 @@ export function createStreamProvider(
   opts: {
     existingWebThreadUrl?: string;
     existingWebChatMetadata?: WebChatMetadata;
+    getWebThreadUrl?: () => string | undefined;
+    getWebChatMetadata?: () => WebChatMetadata | undefined;
     webModel?: string;
     activeTools?: WebToolMode[];
     onWebStatusChange?: (status: WebSessionStatus) => void;
@@ -41,8 +43,8 @@ export function createStreamProvider(
     streamViaGeminiWeb(
       {
         conversationId,
-        existingWebThreadUrl: opts.existingWebThreadUrl,
-        existingWebChatMetadata: opts.existingWebChatMetadata,
+        existingWebThreadUrl: opts.getWebThreadUrl?.() ?? opts.existingWebThreadUrl,
+        existingWebChatMetadata: opts.getWebChatMetadata?.() ?? opts.existingWebChatMetadata,
         geminiWebUrl: settings.geminiWebUrl,
         webModel: opts.webModel || settings.webModel,
         activeTools: opts.activeTools,

@@ -203,7 +203,7 @@ function startMockServer() {
         replyText = `Resumed thread ${cid} cleanly!`;
       } else if (prompt.includes('Inspect attached notes')) {
         replyText = `[${currentModel} | ${cid}] Canvas note received.\n\n\`\`\`html\n<h1>Canvas Preview OK</h1>\n\`\`\``;
-      } else if (prompt.includes('Fill Full Name with Alice') && !prompt.includes('[Tool Result:')) {
+      } else if (prompt.includes('Fill Full Name with Alice') && !prompt.startsWith('[Tool Result:')) {
         replyText = '```gemini_tool\n{"name": "read_page", "args": {}}\n```';
       } else if (prompt.includes('[Tool Result: read_page]')) {
         const jsonMatch = prompt.match(/\[Tool Result: read_page\]\s*```json\s*([\s\S]*?)```/);

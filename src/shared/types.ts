@@ -13,6 +13,7 @@ export interface WebChatMetadata {
   rcid: string;
   contextStr?: string;
   turnIndex?: number;
+  toolsBootstrapped?: boolean;
 }
 
 export interface WebModelOption {

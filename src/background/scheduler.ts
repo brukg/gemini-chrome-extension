@@ -87,7 +87,10 @@ export async function executeScheduledTask(
 
   let logEntry: ScheduleRunLog;
   try {
-    const streamProvider = createStreamProvider(headlessSettings, conversation.id);
+    const streamProvider = createStreamProvider(headlessSettings, conversation.id, {
+      getWebThreadUrl: () => conversation.webThreadUrl,
+      getWebChatMetadata: () => conversation.webChatMetadata,
+    });
     const resultConv = await runAgentTurn(
       {
         streamGenerate: streamProvider,

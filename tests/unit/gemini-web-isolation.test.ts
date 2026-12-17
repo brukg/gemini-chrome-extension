@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runAgentTurn } from '../../src/background/agent-loop';
 import {
   __resetWebClientStateForTests,
   ensureGeminiWebSession,
@@ -6,6 +7,10 @@ import {
   selectGeminiWebModel,
   streamViaGeminiWeb,
 } from '../../src/background/gemini-web';
+import { createStreamProvider } from '../../src/background/provider';
+import { ALL_TOOL_DECLARATIONS } from '../../src/gemini/tools';
+import { DEFAULT_SETTINGS } from '../../src/shared/storage';
+import type { Conversation } from '../../src/shared/types';
 
 function framePayload(payload: unknown): string {
   const json = JSON.stringify(payload);
@@ -345,5 +350,179 @@ describe('gemini-web zero-tab background isolation', () => {
     expect(seenUrl).toContain('https://gemini.google.com/u/1/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate');
     expect(seenAuthUser).toBe('1');
     expect(res.webThreadUrl).toBe('https://gemini.google.com/u/1/app/u1');
+  });
+
+  it('keeps the exact same Gemini thread across multi-step Agent tool calls via getWebChatMetadata', async () => {
+    const conv: Conversation = {
+      id: 'conv_multi_step',
+      title: 'Multi-step',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      mode: 'agent',
+      model: 'gemini-web',
+      uiMessages: [],
+      apiContents: [],
+    };
+
+    const provider = createStreamProvider(
+      { ...DEFAULT_SETTINGS, authProvider: 'web' },
+      conv.id,
+      {
+        getWebThreadUrl: () => conv.webThreadUrl,
+        getWebChatMetadata: () => conv.webChatMetadata,
+      }
+    );
+
+    let step = 0;
+    fetchSpy.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === 'https://gemini.google.com/app') {
+        return new Response(`"SNlM0e":"tok"`, { status: 200 });
+      }
+      if (url.includes('/batchexecute')) {
+        const rpcBody: unknown[] = new Array(18).fill(null);
+        rpcBody[14] = 1000;
+        rpcBody[15] = [];
+        return new Response(framePayload([['wrb.fr', 'otAQ7b', JSON.stringify(rpcBody)]]), { status: 200 });
+      }
+      if (url.includes('/StreamGenerate')) {
+        const bodyParams = new URLSearchParams(String(init?.body || ''));
+        const fReq = JSON.parse(bodyParams.get('f.req') || '[]') as [null, string];
+        const inner = JSON.parse(fReq[1]) as unknown[];
+        const prompt = (inner[0] as unknown[])[0] as string;
+        const meta = inner[2] as unknown[];
+        sentPrompts.push({ prompt, metadata: meta, modelHeader: null });
+
+        step++;
+        const innerResp: unknown[] = new Array(5).fill(null);
+        innerResp[1] = ['c_agent_thread_1', `r_${step}`];
+        if (step === 1) {
+          innerResp[4] = [[`rc_${step}`, ['```gemini_tool\n{"name":"read_page","args":{}}\n```']]];
+        } else {
+          innerResp[4] = [[`rc_${step}`, ['Clicked after reading page!']]];
+        }
+        return new Response(framePayload([['wrb.fr', null, JSON.stringify(innerResp)]]), { status: 200 });
+      }
+      return new Response('Not found', { status: 404 });
+    });
+
+    const controller = new AbortController();
+    const finalConv = await runAgentTurn(
+      {
+        streamGenerate: provider,
+        executeTool: async () => ({ ok: true, risk: 'read', data: { tree: '[e1] button "Save"' } }),
+        setOverlay: async () => {},
+        saveConversation: async () => {},
+      },
+      {
+        conversation: conv,
+        userText: 'Click Save on this page',
+        attachments: [],
+        mode: 'agent',
+        model: 'gemini-web',
+        settings: DEFAULT_SETTINGS,
+        activeTab: null,
+        attachedTabs: [],
+        signal: controller.signal,
+      }
+    );
+
+    expect(step).toBe(2);
+    expect(sentPrompts[0].metadata[0]).toBe('');
+    expect(sentPrompts[0].prompt).toContain('AVAILABLE TOOLS:');
+    expect(sentPrompts[1].metadata[0]).toBe('c_agent_thread_1');
+    expect(sentPrompts[1].metadata[1]).toBe('r_1');
+    expect(sentPrompts[1].metadata[2]).toBe('rc_1');
+    expect(sentPrompts[1].prompt).toContain('[Tool Result: read_page]');
+    expect(finalConv.webChatMetadata?.toolsBootstrapped).toBe(true);
+  });
+
+  it('bootstraps tools when switching from Ask to Agent mid-chat, reminds on Turn 2+, and rebuilds prompt on 1100 retry', async () => {
+    // 1. Ask -> Agent switch (cid exists, toolsBootstrapped=false) -> must inject full AVAILABLE TOOLS
+    await streamViaGeminiWeb(
+      {
+        conversationId: 'conv_switch',
+        existingWebChatMetadata: { cid: 'c_ask_1', rid: 'r_1', rcid: 'rc_1', toolsBootstrapped: false },
+      },
+      {
+        apiKey: '',
+        model: 'gemini-web',
+        tools: ALL_TOOL_DECLARATIONS,
+        contents: [{ role: 'user', parts: [{ text: 'Now click the button' }] }],
+      }
+    );
+    expect(sentPrompts[0].metadata[0]).toBe('c_ask_1');
+    expect(sentPrompts[0].prompt).toContain('AVAILABLE TOOLS:');
+
+    // 2. Subsequent Agent turn (toolsBootstrapped=true) -> includes compact Agent Mode reminder
+    await streamViaGeminiWeb(
+      {
+        conversationId: 'conv_remind',
+        existingWebChatMetadata: { cid: 'c_agent_2', rid: 'r_2', rcid: 'rc_2', toolsBootstrapped: true },
+      },
+      {
+        apiKey: '',
+        model: 'gemini-web',
+        tools: ALL_TOOL_DECLARATIONS,
+        contents: [{ role: 'user', parts: [{ text: 'Click Domains tab' }] }],
+      }
+    );
+    expect(sentPrompts[1].prompt).toContain('[Agent Mode Active — Live Browser Tools Enabled]');
+
+    // 3. 1100 retry that clears activeMetadata -> rebuilds prompt WITH full AVAILABLE TOOLS!
+    let retryCount = 0;
+    const retryPrompts: string[] = [];
+    fetchSpy.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === 'https://gemini.google.com/app') {
+        return new Response(`"SNlM0e":"tok"`, { status: 200 });
+      }
+      if (url.includes('/batchexecute')) {
+        const rpcBody: unknown[] = new Array(18).fill(null);
+        rpcBody[14] = 1000;
+        rpcBody[15] = [];
+        return new Response(framePayload([['wrb.fr', 'otAQ7b', JSON.stringify(rpcBody)]]), { status: 200 });
+      }
+      if (url.includes('/StreamGenerate')) {
+        retryCount++;
+        const bodyParams = new URLSearchParams(String(init?.body || ''));
+        const fReq = JSON.parse(bodyParams.get('f.req') || '[]') as [null, string];
+        const inner = JSON.parse(fReq[1]) as unknown[];
+        retryPrompts.push((inner[0] as unknown[])[0] as string);
+        if (retryCount === 1) {
+          return new Response(
+            framePayload([['wrb.fr', null, null, null, null, [null, null, [[null, [1100]]]]]]),
+            { status: 200 }
+          );
+        }
+        const innerResp: unknown[] = new Array(5).fill(null);
+        innerResp[1] = ['c_fresh_after_1100', 'r_1'];
+        innerResp[4] = [['rc_1', ['Recovered with tools!']]];
+        return new Response(framePayload([['wrb.fr', null, JSON.stringify(innerResp)]]), { status: 200 });
+      }
+      return new Response('Not found', { status: 404 });
+    });
+
+    await streamViaGeminiWeb(
+      {
+        conversationId: 'conv_retry_tools',
+        existingWebChatMetadata: { cid: 'c_old', rid: 'r_old', rcid: 'rc_old', toolsBootstrapped: true },
+      },
+      {
+        apiKey: '',
+        model: 'gemini-web',
+        tools: ALL_TOOL_DECLARATIONS,
+        contents: [
+          {
+            role: 'user',
+            parts: [{ functionResponse: { id: '1', name: 'read_page', response: { ok: true } } }],
+          },
+        ],
+      }
+    );
+    expect(retryCount).toBe(2);
+    expect(retryPrompts[0]).not.toContain('AVAILABLE TOOLS:');
+    expect(retryPrompts[1]).toContain('AVAILABLE TOOLS:');
+    expect(retryPrompts[1]).toContain('[Tool Result: read_page]');
   });
 });

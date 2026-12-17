@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { SIDEPANEL_PORT_NAME } from '../../shared/messaging';
+import { QUEUED_ACTION_KEY, SIDEPANEL_PORT_NAME } from '../../shared/messaging';
 import { CURATED_MODELS, DEFAULT_WEB_MODELS, mergeModels } from '../../shared/models';
 import { DEFAULT_SETTINGS } from '../../shared/storage';
 import type {
@@ -15,6 +15,7 @@ import type {
   PanelToBackgroundMessage,
   PendingApproval,
   PermissionMode,
+  QueuedPanelAction,
   RecordedStep,
   ScheduleRunLog,
   ScheduledTask,
@@ -76,9 +77,46 @@ export function useAgentPort() {
   });
   const [recordedDraftSteps, setRecordedDraftSteps] = useState<RecordedStep[] | null>(null);
   const [connectionState, setConnectionState] = useState<ConnectionResultState>({ pending: false });
+  const [queuedActionSeq, setQueuedActionSeq] = useState(0);
+  const [actionNotice, setActionNotice] = useState<{ level: 'info' | 'error'; message: string } | null>(
+    null
+  );
 
   const initializedPrefsRef = useRef(false);
   const prevRecordingActiveRef = useRef(false);
+  const lastHandledQueuedIdRef = useRef<string | null>(null);
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latestPrefsRef = useRef({
+    mode,
+    model,
+    webModel,
+    activeTools,
+    permissionMode,
+    autoAttachPageContext,
+    activeRun,
+  });
+  latestPrefsRef.current = {
+    mode,
+    model,
+    webModel,
+    activeTools,
+    permissionMode,
+    autoAttachPageContext,
+    activeRun,
+  };
+
+  const showNotice = useCallback((level: 'info' | 'error', message: string) => {
+    setActionNotice({ level, message });
+    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = setTimeout(() => {
+      setActionNotice(null);
+    }, 4500);
+  }, []);
+
+  const dismissActionNotice = useCallback(() => {
+    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+    setActionNotice(null);
+  }, []);
 
   const post = useCallback((msg: PanelToBackgroundMessage) => {
     try {
@@ -95,6 +133,38 @@ export function useAgentPort() {
   useEffect(() => {
     let disposed = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const handleQueuedAction = (action: QueuedPanelAction, snapshotSettings?: ExtensionSettings) => {
+      if (!action?.id || lastHandledQueuedIdRef.current === action.id) return;
+      lastHandledQueuedIdRef.current = action.id;
+      setQueuedActionSeq((s) => s + 1);
+
+      const prefs = latestPrefsRef.current;
+      if (action.mode) setMode(action.mode);
+      if (action.attachScreenshot) {
+        post({ type: 'CAPTURE_SCREENSHOT' });
+      }
+      if (action.prompt) {
+        if (action.autoSend && !prefs.activeRun) {
+          post({
+            type: 'SEND_MESSAGE',
+            text: action.prompt,
+            mode: action.mode ?? snapshotSettings?.defaultMode ?? prefs.mode,
+            model: snapshotSettings?.model ?? prefs.model,
+            webModel: snapshotSettings?.webModel ?? prefs.webModel,
+            activeTools: prefs.activeTools,
+            permissionMode: snapshotSettings?.permissionMode ?? prefs.permissionMode,
+            attachments: [],
+            attachedTabIds: [],
+            autoAttachPageContext:
+              snapshotSettings?.autoAttachPageContext ?? prefs.autoAttachPageContext,
+          });
+        } else {
+          setComposerText(action.prompt);
+        }
+      }
+      post({ type: 'CONSUME_QUEUED_ACTION', actionId: action.id });
+    };
 
     const handleEvent = (event: BackgroundToPanelEvent) => {
       switch (event.type) {
@@ -125,27 +195,7 @@ export function useAgentPort() {
           }
 
           if (s.queuedAction) {
-            if (s.queuedAction.mode) setMode(s.queuedAction.mode);
-            if (s.queuedAction.attachScreenshot) {
-              post({ type: 'CAPTURE_SCREENSHOT' });
-            }
-            if (s.queuedAction.prompt) {
-              if (s.queuedAction.autoSend) {
-                post({
-                  type: 'SEND_MESSAGE',
-                  text: s.queuedAction.prompt,
-                  mode: s.queuedAction.mode ?? s.settings.defaultMode,
-                  model: s.settings.model,
-                  permissionMode: s.settings.permissionMode,
-                  attachments: [],
-                  attachedTabIds: [],
-                  autoAttachPageContext: s.settings.autoAttachPageContext,
-                });
-              } else {
-                setComposerText(s.queuedAction.prompt);
-              }
-            }
-            post({ type: 'CONSUME_QUEUED_ACTION', actionId: s.queuedAction.id });
+            handleQueuedAction(s.queuedAction, s.settings);
           }
 
           setLoading(false);
@@ -321,27 +371,11 @@ export function useAgentPort() {
           break;
 
         case 'QUEUED_ACTION':
-          if (event.action.mode) setMode(event.action.mode);
-          if (event.action.attachScreenshot) {
-            post({ type: 'CAPTURE_SCREENSHOT' });
-          }
-          if (event.action.prompt) {
-            if (event.action.autoSend) {
-              post({
-                type: 'SEND_MESSAGE',
-                text: event.action.prompt,
-                mode: event.action.mode ?? mode,
-                model,
-                permissionMode,
-                attachments: [],
-                attachedTabIds: [],
-                autoAttachPageContext,
-              });
-            } else {
-              setComposerText(event.action.prompt);
-            }
-          }
-          post({ type: 'CONSUME_QUEUED_ACTION', actionId: event.action.id });
+          handleQueuedAction(event.action);
+          break;
+
+        case 'ACTION_NOTICE':
+          showNotice(event.level, event.message);
           break;
 
         case 'CONNECTION_RESULT':
@@ -387,12 +421,28 @@ export function useAgentPort() {
 
     connect();
 
+    const onStorageChange = (
+      changes: { [key: string]: chrome.storage.StorageChange },
+      area: string
+    ) => {
+      if (area === 'local' && changes[QUEUED_ACTION_KEY]?.newValue) {
+        handleQueuedAction(changes[QUEUED_ACTION_KEY].newValue as QueuedPanelAction);
+      }
+    };
+    if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
+      chrome.storage.onChanged.addListener(onStorageChange);
+    }
+
     return () => {
       disposed = true;
       if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+      if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
+        chrome.storage.onChanged.removeListener(onStorageChange);
+      }
       portRef.current?.disconnect();
     };
-  }, [post]);
+  }, [post, showNotice]);
 
   // Keep Service Worker alive during active runs
   useEffect(() => {
@@ -611,6 +661,9 @@ export function useAgentPort() {
     recordedDraftSteps,
     setRecordedDraftSteps,
     connectionState,
+    queuedActionSeq,
+    actionNotice,
+    dismissActionNotice,
     post,
     sendMessage,
     abortRun,

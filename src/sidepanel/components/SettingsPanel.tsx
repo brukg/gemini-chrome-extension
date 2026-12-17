@@ -153,7 +153,7 @@ export function SettingsPanel({
                 </span>
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                Runs directly in the background using your signed-in Chrome Gemini session — zero tabs opened, with isolated per-chat threads.
+                Runs directly in the background using your signed-in Chrome Gemini session - zero tabs opened, with isolated per-chat threads.
               </p>
             </div>
           </button>
@@ -355,6 +355,12 @@ export function SettingsPanel({
                 type="text"
                 value={customModelId}
                 onChange={(e) => setCustomModelId(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleAddCustomModel();
+                  }
+                }}
                 placeholder="Add custom model ID..."
                 className="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
               />
@@ -520,6 +526,12 @@ export function SettingsPanel({
             type="text"
             value={blockedDomainDraft}
             onChange={(e) => setBlockedDomainDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                handleAddBlockedDomain();
+              }
+            }}
             placeholder="Block domain (e.g. bank.example.com)"
             className="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
           />
@@ -599,6 +611,20 @@ export function SettingsPanel({
             type="text"
             value={memoryDraft}
             onChange={(e) => setMemoryDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                const txt = memoryDraft.trim();
+                if (!txt) return;
+                onUpdateSettings({
+                  memories: [
+                    ...settings.memories,
+                    { id: createId('mem'), text: txt, createdAt: Date.now() },
+                  ],
+                });
+                setMemoryDraft('');
+              }
+            }}
             placeholder="e.g. I prefer TypeScript & concise bullet answers"
             className="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
           />

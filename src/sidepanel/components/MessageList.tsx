@@ -15,6 +15,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { renderMarkdownToSafeHtml } from '../../shared/markdown';
+import { copyTextSafely } from '../../shared/messaging';
 import type { ActiveRunInfo, AgentMode, Conversation, TabInfo, UIMessage, WorkflowShortcut } from '../../shared/types';
 import { isYouTubeWatchUrl, parseTimestampToSeconds } from '../../shared/youtube';
 import { CanvasPreviewModal } from './CanvasPreviewModal';
@@ -116,7 +117,8 @@ function MessageBubble({
     if (!copyBtn) return;
     const encoded = copyBtn.getAttribute('data-code-copy') || '';
     const decoded = decodeURIComponent(encoded);
-    void navigator.clipboard.writeText(decoded).then(() => {
+    void copyTextSafely(decoded).then((copied) => {
+      if (!copied) return;
       const orig = copyBtn.textContent;
       copyBtn.textContent = 'Copied!';
       setTimeout(() => {
@@ -150,6 +152,8 @@ function MessageBubble({
           <div className="whitespace-pre-wrap break-words">{message.text}</div>
           <button
             type="button"
+            data-testid="edit-prompt-btn"
+            aria-label="Edit and reuse prompt"
             onClick={() => onEditPrompt(message.text)}
             title="Edit & reuse prompt"
             className="opacity-0 group-hover:opacity-100 transition absolute -left-7 top-1.5 p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
@@ -248,6 +252,7 @@ function MessageBubble({
               {previewBlock && (
                 <button
                   type="button"
+                  data-testid="canvas-preview-btn"
                   onClick={() => onOpenCanvas(previewBlock)}
                   className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-300 text-[10.5px] font-semibold hover:bg-indigo-100 cursor-pointer"
                 >
@@ -260,6 +265,8 @@ function MessageBubble({
               {typeof speechSynthesis !== 'undefined' && (
                 <button
                   type="button"
+                  data-testid="read-aloud-btn"
+                  aria-label={speaking ? 'Stop reading' : 'Read aloud'}
                   onClick={toggleSpeak}
                   title={speaking ? 'Stop reading' : 'Read aloud'}
                   className="inline-flex items-center gap-1 text-[10px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
@@ -271,6 +278,8 @@ function MessageBubble({
               {isLastModel && (
                 <button
                   type="button"
+                  data-testid="retry-btn"
+                  aria-label="Regenerate response"
                   onClick={onRegenerate}
                   title="Regenerate response"
                   className="inline-flex items-center gap-1 text-[10px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
@@ -281,10 +290,14 @@ function MessageBubble({
 
               <button
                 type="button"
+                data-testid="copy-msg-btn"
+                aria-label="Copy message"
                 onClick={() => {
-                  void navigator.clipboard.writeText(message.text);
-                  setCopiedMsg(true);
-                  setTimeout(() => setCopiedMsg(false), 1500);
+                  void copyTextSafely(message.text).then((ok) => {
+                    if (!ok) return;
+                    setCopiedMsg(true);
+                    setTimeout(() => setCopiedMsg(false), 1500);
+                  });
                 }}
                 className="inline-flex items-center gap-1 text-[10px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
               >

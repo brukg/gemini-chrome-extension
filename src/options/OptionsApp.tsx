@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Clock, Loader2, Settings, Workflow } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { Clock, Loader2, Mic, Settings, Workflow } from 'lucide-react';
 import { GeminiBadgeLogo } from '../sidepanel/components/GeminiLogo';
 import { SchedulesPanel } from '../sidepanel/components/SchedulesPanel';
 import { SettingsPanel } from '../sidepanel/components/SettingsPanel';
@@ -11,6 +11,32 @@ type OptionsTab = 'settings' | 'workflows' | 'schedules';
 export function OptionsApp() {
   const agent = useAgentPort();
   const [tab, setTab] = useState<OptionsTab>('settings');
+  const [requestMicMode] = useState(() =>
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).get('requestMic') === '1'
+  );
+  const [micStatus, setMicStatus] = useState<'idle' | 'requesting' | 'granted' | 'denied'>('idle');
+
+  const requestMicrophonePermission = useCallback(async () => {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      setMicStatus('denied');
+      return;
+    }
+    setMicStatus('requesting');
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream.getTracks().forEach((track) => track.stop());
+      setMicStatus('granted');
+    } catch {
+      setMicStatus('denied');
+    }
+  }, []);
+
+  useEffect(() => {
+    if (requestMicMode) {
+      void requestMicrophonePermission();
+    }
+  }, [requestMicMode, requestMicrophonePermission]);
 
   if (agent.loading) {
     return (
@@ -29,7 +55,7 @@ export function OptionsApp() {
             <div>
               <h1 className="text-xl font-bold tracking-tight">Side Panel Agent for Gemini</h1>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Unofficial Assistant — Extension Settings, Site Permissions, Workflows & Scheduled Tasks
+                Unofficial Assistant - Extension Settings, Site Permissions, Workflows & Scheduled Tasks
               </p>
             </div>
           </div>
@@ -73,6 +99,45 @@ export function OptionsApp() {
             </button>
           </nav>
         </div>
+
+        {requestMicMode && (
+          <div
+            data-testid="mic-permission-banner"
+            className="mb-5 p-4 rounded-2xl border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+          >
+            <div className="flex items-start gap-2.5">
+              <Mic className="w-5 h-5 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
+              <div>
+                <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  {micStatus === 'granted'
+                    ? 'Microphone access granted'
+                    : micStatus === 'denied'
+                    ? 'Microphone access was blocked'
+                    : 'Allow microphone access for voice dictation'}
+                </div>
+                <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+                  {micStatus === 'granted'
+                    ? 'You can close this tab and click the Mic button in the Gemini Side Panel.'
+                    : micStatus === 'denied'
+                    ? 'Allow Microphone in Chrome site settings for this extension, then click Retry.'
+                    : 'Chrome requires granting microphone permission in a full tab once before using voice input in the Side Panel.'}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              data-testid="grant-mic-btn"
+              onClick={() => void requestMicrophonePermission()}
+              className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shrink-0 cursor-pointer"
+            >
+              {micStatus === 'granted'
+                ? 'Re-check Mic'
+                : micStatus === 'denied'
+                ? 'Retry Mic Access'
+                : 'Grant Microphone Access'}
+            </button>
+          </div>
+        )}
 
         <div className="rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm">
           {tab === 'settings' && (

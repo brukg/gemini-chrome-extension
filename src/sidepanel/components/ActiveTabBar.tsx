@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Camera, Crop, FileText, FolderKanban, Globe, Layers, Lock, Youtube } from 'lucide-react';
 import { extractHostname } from '../../shared/safety';
 import type { TabInfo } from '../../shared/types';
@@ -30,13 +30,35 @@ export function ActiveTabBar({
   onGroupAttachedTabs,
 }: ActiveTabBarProps) {
   const [tabsOpen, setTabsOpen] = useState(false);
+  const tabsContainerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!tabsOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (tabsContainerRef.current && !tabsContainerRef.current.contains(e.target as Node)) {
+        setTabsOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setTabsOpen(false);
+    };
+    document.addEventListener('mousedown', onDocClick);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [tabsOpen]);
 
   const host = extractHostname(activeTab?.url);
   const otherTabs = openTabs.filter((t) => t.id !== activeTab?.id);
   const isYouTube = isYouTubeWatchUrl(activeTab?.url);
 
   return (
-    <div className="relative shrink-0 px-2.5 py-1.5 bg-slate-50/90 dark:bg-slate-900/70 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+    <div
+      ref={tabsContainerRef}
+      className="relative shrink-0 px-2.5 py-1.5 bg-slate-50/90 dark:bg-slate-900/70 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2"
+    >
       <div className="flex items-center gap-1.5 min-w-0">
         {activeTab?.favIconUrl ? (
           <img src={activeTab.favIconUrl} alt="" className="w-3.5 h-3.5 rounded-xs shrink-0" />
@@ -63,6 +85,7 @@ export function ActiveTabBar({
       <div className="flex items-center gap-1 shrink-0">
         <button
           type="button"
+          data-testid="tabbar-page-btn"
           onClick={onTogglePageContext}
           title={autoAttachPageContext ? 'Page text auto-attached' : 'Page text not auto-attached'}
           className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-medium border transition cursor-pointer ${
@@ -89,6 +112,7 @@ export function ActiveTabBar({
 
         <button
           type="button"
+          data-testid="tabbar-screenshot-btn"
           onClick={onCaptureScreenshot}
           disabled={!activeTab || activeTab.restricted}
           title="Capture screenshot of active tab"
@@ -99,6 +123,7 @@ export function ActiveTabBar({
 
         <button
           type="button"
+          data-testid="tabbar-snip-btn"
           onClick={onStartRegionSnip}
           disabled={!activeTab || activeTab.restricted}
           title="Snip a region on the page"
@@ -109,6 +134,7 @@ export function ActiveTabBar({
 
         <button
           type="button"
+          data-testid="tabbar-tabs-btn"
           onClick={() => setTabsOpen((v) => !v)}
           title="Attach other open tabs or group into Gemini tab group"
           className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-medium border transition cursor-pointer ${
@@ -123,13 +149,17 @@ export function ActiveTabBar({
       </div>
 
       {tabsOpen && (
-        <div className="absolute right-2 top-9 z-30 w-72 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl p-2.5 space-y-2">
+        <div
+          data-testid="tabbar-tabs-popover"
+          className="absolute right-2 top-9 z-30 w-72 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl p-2.5 space-y-2"
+        >
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
               Attach Open Tabs ({otherTabs.length})
             </span>
             <button
               type="button"
+              data-testid="tabbar-group-btn"
               onClick={() => {
                 const groupIds = [
                   ...(activeTab && !activeTab.restricted ? [activeTab.id] : []),

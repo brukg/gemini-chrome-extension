@@ -519,20 +519,133 @@ async function run() {
       { timeout: 10000 }
     );
 
-    // 7. Options page renders cleanly
+    // 7. Exhaustive button & toolbar E2E checks (Web mode)
+    await sidepanelPage.click('[data-testid="provider-web-btn"]');
+    await sidepanelPage.click('button[title="Back to chat"]');
+    await sidepanelPage.click('button[aria-label="New Chat"]');
+
+    // ActiveTabBar: Page toggle, Tabs popover open + outside-click close
+    await sidepanelPage.click('[data-testid="tabbar-page-btn"]');
+    await sidepanelPage.click('[data-testid="tabbar-page-btn"]');
+    await sidepanelPage.click('[data-testid="tabbar-tabs-btn"]');
+    await sidepanelPage.waitForSelector('[data-testid="tabbar-tabs-popover"]', { timeout: 5000 });
+    await sidepanelPage.click('header');
+    await sidepanelPage.waitForFunction(
+      () => !document.querySelector('[data-testid="tabbar-tabs-popover"]'),
+      null,
+      { timeout: 5000 }
+    );
+
+    // PlusMenu: Attach selected text with empty selection shows notice, then Console logs & Annotated screenshot
+    await sidepanelPage.click('[data-testid="plus-menu-btn"]');
+    await sidepanelPage.click('button:has-text("Attach selected text")');
+    await sidepanelPage.waitForSelector('[data-testid="action-notice-banner"]', { timeout: 5000 });
+
+    await sidepanelPage.click('[data-testid="plus-menu-btn"]');
+    await sidepanelPage.click('button:has-text("Attach console warnings & errors")');
+    await sidepanelPage.waitForFunction(
+      () => document.body.innerText.includes('Console ('),
+      null,
+      { timeout: 5000 }
+    );
+
+    await sidepanelPage.click('[data-testid="plus-menu-btn"]');
+    await sidepanelPage.click('button:has-text("Annotated screenshot")');
+    await sidepanelPage.waitForFunction(
+      () => document.body.innerText.includes('Annotated ('),
+      null,
+      { timeout: 10000 }
+    );
+
+    // Toggle all 4 Gemini tool chips
+    for (const toolId of ['deep_research', 'canvas', 'create_image', 'guided_learning']) {
+      await sidepanelPage.click('[data-testid="plus-menu-btn"]');
+      await sidepanelPage.click(`[data-testid="plus-tool-${toolId}"]`);
+      await sidepanelPage.waitForSelector(`[data-testid="active-tool-chip-${toolId}"]`, { timeout: 5000 });
+      await sidepanelPage.click(`button[aria-label^="Disable "]`);
+    }
+
+    // All 5 Floating Selection Toolbar buttons on /fixture
+    await fixturePage.bringToFront();
+    const selectFixtureText = async () => {
+      await fixturePage.evaluate(() => {
+        const p = document.getElementById('revenue-p');
+        const range = document.createRange();
+        range.selectNodeContents(p);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+        document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+      });
+      await fixturePage.waitForFunction(
+        () => {
+          const host = document.getElementById('gemini-chrome-overlay-root');
+          const bar = host?.shadowRoot?.querySelector('[data-testid="gemini-selection-toolbar"]');
+          return bar && getComputedStyle(bar).display !== 'none';
+        },
+        null,
+        { timeout: 5000 }
+      );
+    };
+
+    // Click 'ask' -> populates Side Panel composer
+    await selectFixtureText();
+    await fixturePage.evaluate(() => {
+      const host = document.getElementById('gemini-chrome-overlay-root');
+      host?.shadowRoot?.querySelector('button[data-action="ask"]')?.click();
+    });
+    await sidepanelPage.waitForFunction(
+      () => {
+        const ta = document.querySelector('textarea');
+        return ta && ta.value.includes('Quarterly revenue reached $4.2M');
+      },
+      null,
+      { timeout: 10000 }
+    );
+
+    // Click Explain, Summarize, Translate, Rewrite -> each auto-sends to Gemini Web mock and completes
+    for (const action of ['explain', 'summarize', 'translate', 'rewrite']) {
+      await selectFixtureText();
+      await fixturePage.evaluate((act) => {
+        const host = document.getElementById('gemini-chrome-overlay-root');
+        host?.shadowRoot?.querySelector(`button[data-action="${act}"]`)?.click();
+      }, action);
+      await sidepanelPage.waitForSelector('[data-testid="send-btn"]', { timeout: 15000 });
+      await sidepanelPage.waitForFunction(
+        () => !document.querySelector('[data-testid="stop-run-btn"]'),
+        null,
+        { timeout: 15000 }
+      );
+    }
+
+    // Mic button in sidepanel shows visible feedback (never silent no-op)
+    await sidepanelPage.click('[data-testid="mic-btn"]');
+    await sidepanelPage.waitForSelector('[data-testid="voice-notice"]', { timeout: 5000 });
+
+    // Workflows & Schedules drawers render and toggle forms cleanly
+    await sidepanelPage.click('button[aria-label="Workflows & Shortcuts"]');
+    await sidepanelPage.click('button:has-text("New Shortcut")');
+    await sidepanelPage.waitForSelector('button:has-text("Save Shortcut")', { timeout: 5000 });
+    await sidepanelPage.click('button[aria-label="Scheduled Tasks"]');
+    await sidepanelPage.click('button:has-text("New")');
+    await sidepanelPage.waitForSelector('button:has-text("Create Schedule")', { timeout: 5000 });
+
+    // 8. Options page + ?requestMic=1 permission banner render cleanly
     const optionsPage = await context.newPage();
     const optionsErrors = [];
     optionsPage.on('pageerror', (err) => optionsErrors.push(err.message));
-    await optionsPage.goto(`chrome-extension://${extensionId}/options.html`, {
+    await optionsPage.goto(`chrome-extension://${extensionId}/options.html?requestMic=1`, {
       waitUntil: 'domcontentloaded',
     });
     await optionsPage.waitForSelector('h1:has-text("Side Panel Agent for Gemini")', { timeout: 10000 });
+    await optionsPage.waitForSelector('[data-testid="mic-permission-banner"]', { timeout: 5000 });
+    await optionsPage.waitForSelector('[data-testid="grant-mic-btn"]', { timeout: 5000 });
 
     assert.deepEqual(panelErrors, [], `Unexpected sidepanel errors: ${panelErrors.join('; ')}`);
     assert.deepEqual(optionsErrors, [], `Unexpected options errors: ${optionsErrors.join('; ')}`);
 
     console.log(
-      'E2E PASS: Model Switcher (Fast -> Thinking), + Menu (Files, Page Context, Canvas), Canvas Preview, Floating Selection Toolbar, Ask & Agent Approvals, and API Key mode verified!'
+      'E2E PASS: Model Switcher (Fast -> Thinking), + Menu (Files, Page Context, Canvas, Console, Annotated), All 5 Floating Selection Toolbar Actions, Mic Notice, Options Mic Banner, Workflows/Schedules, Ask & Agent Approvals, and API Key mode verified!'
     );
   } finally {
     if (context) await context.close().catch(() => {});

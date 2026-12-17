@@ -50,7 +50,7 @@ export function ApprovalBanner({
             }}
             className="flex-1 py-1.5 px-3 rounded-lg text-xs font-semibold bg-amber-600 hover:bg-amber-700 text-white cursor-pointer"
           >
-            I'm done — Resume
+            I'm done - Resume
           </button>
           <button
             type="button"

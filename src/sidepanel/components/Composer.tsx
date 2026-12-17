@@ -46,12 +46,17 @@ interface SpeechRecognitionEventLike {
   results: ArrayLike<SpeechRecognitionResultLike>;
 }
 
+interface SpeechRecognitionErrorEventLike {
+  error?: string;
+  message?: string;
+}
+
 interface SpeechRecognitionInstanceLike {
   continuous: boolean;
   interimResults: boolean;
   lang: string;
   onresult: ((event: SpeechRecognitionEventLike) => void) | null;
-  onerror: (() => void) | null;
+  onerror: ((event?: SpeechRecognitionErrorEventLike) => void) | null;
   onend: (() => void) | null;
   start(): void;
   stop(): void;
@@ -133,10 +138,15 @@ export function Composer({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const plusContainerRef = useRef<HTMLDivElement | null>(null);
   const recognitionRef = useRef<SpeechRecognitionInstanceLike | null>(null);
+  const voiceErrorShownRef = useRef(false);
 
   const [slashIndex, setSlashIndex] = useState(0);
   const [plusOpen, setPlusOpen] = useState(false);
   const [listening, setListening] = useState(false);
+  const [composerNotice, setComposerNotice] = useState<{
+    text: string;
+    needsMicPermission?: boolean;
+  } | null>(null);
 
   const SpeechRecCtor =
     typeof window !== 'undefined'
@@ -226,7 +236,12 @@ export function Composer({
         });
       };
       reader.readAsText(file);
+      return;
     }
+
+    setComposerNotice({
+      text: `File "${file.name}" is too large or unsupported (max 512 KB for text files).`,
+    });
   };
 
   const handlePasteFromClipboard = async () => {
@@ -247,46 +262,101 @@ export function Composer({
         if (clipText) {
           onTextChange(text ? `${text}\n${clipText}` : clipText);
           textareaRef.current?.focus();
+          return;
         }
       }
+      setComposerNotice({ text: 'Clipboard is empty.' });
     } catch {
+      setComposerNotice({ text: 'Clipboard access blocked - press Ctrl+V inside the box.' });
       textareaRef.current?.focus();
     }
   };
 
+  const openMicPermissionPage = () => {
+    if (typeof chrome !== 'undefined' && chrome.runtime?.getURL) {
+      const url = chrome.runtime.getURL('options.html?requestMic=1');
+      if (chrome.tabs?.create) {
+        void chrome.tabs.create({ url, active: true }).catch(() => {});
+        return;
+      }
+      window.open(url, '_blank', 'noopener');
+    }
+  };
+
   const toggleVoiceInput = () => {
-    if (!SpeechRecCtor) return;
+    if (!SpeechRecCtor) {
+      setComposerNotice({ text: 'Voice dictation is not supported in this browser.' });
+      return;
+    }
     if (listening) {
+      voiceErrorShownRef.current = false;
       recognitionRef.current?.stop();
       setListening(false);
+      setComposerNotice(null);
       return;
     }
     try {
       const rec = new SpeechRecCtor();
       rec.continuous = true;
-      rec.interimResults = false;
+      rec.interimResults = true;
       rec.lang = navigator.language || 'en-US';
-      const baseText = text;
-      let spoken = '';
+      const baseText = text.trim();
+      voiceErrorShownRef.current = false;
 
       rec.onresult = (event) => {
-        for (let i = event.resultIndex; i < event.results.length; i++) {
-          if (event.results[i].isFinal) {
-            spoken += (spoken ? ' ' : '') + event.results[i][0].transcript.trim();
+        let finalSeg = '';
+        let interimSeg = '';
+        for (let i = 0; i < event.results.length; i++) {
+          const result = event.results[i];
+          const t = result?.[0]?.transcript?.trim() || '';
+          if (!t) continue;
+          if (result.isFinal) {
+            finalSeg += (finalSeg ? ' ' : '') + t;
+          } else {
+            interimSeg += (interimSeg ? ' ' : '') + t;
           }
         }
-        if (spoken) {
-          onTextChange(baseText ? `${baseText} ${spoken}` : spoken);
+        const combined = [finalSeg, interimSeg].filter(Boolean).join(' ').trim();
+        if (combined) {
+          onTextChange(baseText ? `${baseText} ${combined}` : combined);
         }
       };
-      rec.onerror = () => setListening(false);
-      rec.onend = () => setListening(false);
+      rec.onerror = (ev) => {
+        voiceErrorShownRef.current = true;
+        setListening(false);
+        const code = ev?.error || '';
+        if (code === 'not-allowed' || code === 'service-not-allowed') {
+          setComposerNotice({
+            text: 'Microphone permission is required. Opening permission tab...',
+            needsMicPermission: true,
+          });
+          openMicPermissionPage();
+          return;
+        }
+        const errMessages: Record<string, string> = {
+          'no-speech': 'No speech detected. Try speaking closer to the microphone.',
+          'audio-capture': 'No microphone found on this device.',
+          network: 'Voice recognition network error.',
+          aborted: 'Voice dictation stopped.',
+        };
+        setComposerNotice({
+          text: errMessages[code] || `Voice dictation error${code ? ` (${code})` : ''}.`,
+        });
+      };
+      rec.onend = () => {
+        setListening(false);
+        if (!voiceErrorShownRef.current) {
+          setComposerNotice(null);
+        }
+      };
 
       recognitionRef.current = rec;
       rec.start();
       setListening(true);
+      setComposerNotice({ text: 'Listening... speak now (click Mic again to stop).' });
     } catch {
       setListening(false);
+      setComposerNotice({ text: 'Could not start voice dictation.' });
     }
   };
 
@@ -367,6 +437,35 @@ export function Composer({
               <span className="text-[10px] text-slate-400 shrink-0">Attach tab</span>
             </button>
           ))}
+        </div>
+      )}
+
+      {composerNotice && (
+        <div
+          data-testid="voice-notice"
+          className="mb-2 px-2.5 py-1.5 rounded-lg bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-[11px] text-amber-800 dark:text-amber-200 flex items-center justify-between gap-2"
+        >
+          <span className="truncate">{composerNotice.text}</span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {composerNotice.needsMicPermission && (
+              <button
+                type="button"
+                data-testid="grant-mic-access-btn"
+                onClick={openMicPermissionPage}
+                className="px-2 py-0.5 rounded bg-blue-600 hover:bg-blue-700 text-white font-semibold cursor-pointer"
+              >
+                Grant Mic Access
+              </button>
+            )}
+            <button
+              type="button"
+              aria-label="Dismiss composer notice"
+              onClick={() => setComposerNotice(null)}
+              className="p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          </div>
         </div>
       )}
 
@@ -523,6 +622,7 @@ export function Composer({
 
             <button
               type="button"
+              data-testid="record-btn"
               onClick={recording.active ? onStopRecording : onStartRecording}
               title={recording.active ? 'Stop workflow recording' : 'Record a workflow on this tab'}
               className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-semibold transition cursor-pointer ${
@@ -551,9 +651,10 @@ export function Composer({
           </div>
 
           <div className="flex items-center gap-1">
-            {SpeechRecCtor && !activeRun && (
+            {!activeRun && (
               <button
                 type="button"
+                data-testid="mic-btn"
                 onClick={toggleVoiceInput}
                 title={listening ? 'Stop voice dictation' : 'Voice input'}
                 aria-label={listening ? 'Stop voice dictation' : 'Voice input'}

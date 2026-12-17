@@ -477,7 +477,14 @@ async function handlePanelMessage(
 
     case 'ATTACH_CURRENT_PAGE': {
       const tab = await getTargetTab(msg.tabId);
-      if (!tab || tab.restricted) return;
+      if (!tab || tab.restricted) {
+        port.postMessage({
+          type: 'ACTION_NOTICE',
+          level: 'info',
+          message: 'Cannot read text from this browser page.',
+        } satisfies BackgroundToPanelEvent);
+        return;
+      }
       const page = await sendToContent<{ text: string; url: string; title: string }>(tab.id, {
         type: 'GET_PAGE_TEXT',
         limit: 16000,
@@ -498,11 +505,25 @@ async function handlePanelMessage(
 
     case 'ATTACH_SELECTION': {
       const tab = await getTargetTab(msg.tabId);
-      if (!tab || tab.restricted) return;
+      if (!tab || tab.restricted) {
+        port.postMessage({
+          type: 'ACTION_NOTICE',
+          level: 'info',
+          message: 'Cannot read selected text from this browser page.',
+        } satisfies BackgroundToPanelEvent);
+        return;
+      }
       const sel = await sendToContent<{ selectedText: string }>(tab.id, {
         type: 'GET_SELECTION',
       });
-      if (!sel.selectedText?.trim()) return;
+      if (!sel.selectedText?.trim()) {
+        port.postMessage({
+          type: 'ACTION_NOTICE',
+          level: 'info',
+          message: 'Highlight some text on the page first.',
+        } satisfies BackgroundToPanelEvent);
+        return;
+      }
       port.postMessage({
         type: 'ATTACHMENT_ADDED',
         attachment: {
@@ -548,7 +569,14 @@ async function handlePanelMessage(
 
     case 'ATTACH_YOUTUBE_TRANSCRIPT': {
       const tab = await getTargetTab(msg.tabId);
-      if (!tab || tab.restricted) return;
+      if (!tab || tab.restricted) {
+        port.postMessage({
+          type: 'ACTION_NOTICE',
+          level: 'info',
+          message: 'Open a YouTube watch page first.',
+        } satisfies BackgroundToPanelEvent);
+        return;
+      }
       const yt = await sendToContent<{
         title: string;
         channel: string;
@@ -820,6 +848,7 @@ async function handlePanelMessage(
       if (existing && existing.id === msg.actionId) {
         await setQueuedAction(null);
       }
+      await chrome.action?.setBadgeText?.({ text: '' }).catch(() => {});
       break;
     }
   }
@@ -928,7 +957,7 @@ function setupLifecycleListeners(): void {
     void broadcastTabsChanged();
   });
 
-  chrome.runtime.onMessage.addListener((message, sender, _sendResponse) => {
+  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (!message || typeof message !== 'object') return false;
     if (message.type === 'ABORT_RUN_FROM_PAGE') {
       abortCurrentRun();
@@ -936,10 +965,20 @@ function setupLifecycleListeners(): void {
       const action = String(message.action || 'ask');
       const text = String(message.text || '').trim();
       const title = String(message.title || '');
-      if (text) {
+      if (!text) {
+        sendResponse({ ok: false, delivered: false, queued: false });
+        return false;
+      }
+      void (async () => {
+        let openedPanel = false;
         const winId = sender.tab?.windowId;
         if (winId && chrome.sidePanel?.open) {
-          void chrome.sidePanel.open({ windowId: winId }).catch(() => {});
+          try {
+            await chrome.sidePanel.open({ windowId: winId });
+            openedPanel = true;
+          } catch {
+            openedPanel = false;
+          }
         }
         let prompt = `Regarding this text from "${title}":\n\n> ${text}\n\n`;
         let autoSend = false;
@@ -956,14 +995,21 @@ function setupLifecycleListeners(): void {
           prompt = `Rewrite this to be clearer, sharper, and more polished:\n\n> ${text}`;
           autoSend = true;
         }
-        void setQueuedAction({
+        await setQueuedAction({
           id: createId('queue'),
           prompt,
           autoSend,
           mode: 'ask',
           createdAt: Date.now(),
         });
-      }
+        const delivered = connectedPorts.size > 0 || openedPanel;
+        if (!delivered) {
+          await chrome.action?.setBadgeText?.({ text: '1' }).catch(() => {});
+          await chrome.action?.setBadgeBackgroundColor?.({ color: '#2563eb' }).catch(() => {});
+        }
+        sendResponse({ ok: true, delivered, queued: true });
+      })();
+      return true;
     } else if (message.type === 'RECORDING_STEPS_UPDATED') {
       recordingState = {
         ...recordingState,
@@ -984,6 +1030,7 @@ function setupLifecycleListeners(): void {
   chrome.runtime.onConnect.addListener((port) => {
     if (port.name !== SIDEPANEL_PORT_NAME) return;
     connectedPorts.add(port);
+    void chrome.action?.setBadgeText?.({ text: '' }).catch(() => {});
 
     port.onDisconnect.addListener(() => {
       connectedPorts.delete(port);
@@ -992,6 +1039,15 @@ function setupLifecycleListeners(): void {
     port.onMessage.addListener((msg: PanelToBackgroundMessage) => {
       void handlePanelMessage(port, msg).catch((err) => {
         console.error('Background port error:', err);
+        try {
+          port.postMessage({
+            type: 'ACTION_NOTICE',
+            level: 'error',
+            message: err instanceof Error ? err.message : String(err),
+          } satisfies BackgroundToPanelEvent);
+        } catch {
+          // ignore disconnected port
+        }
       });
     });
   });

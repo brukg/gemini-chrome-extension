@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ExternalLink, KeyRound, Loader2, RefreshCw } from 'lucide-react';
+import { ExternalLink, KeyRound, Loader2, RefreshCw, X } from 'lucide-react';
 import { ActiveTabBar } from './components/ActiveTabBar';
 import { ApprovalBanner } from './components/ApprovalBanner';
 import { Composer } from './components/Composer';
@@ -20,6 +20,12 @@ export function App() {
       setActiveDrawer('workflows');
     }
   }, [agent.recordedDraftSteps]);
+
+  useEffect(() => {
+    if (agent.queuedActionSeq > 0) {
+      setActiveDrawer('chat');
+    }
+  }, [agent.queuedActionSeq]);
 
   if (agent.loading) {
     return (
@@ -88,7 +94,7 @@ export function App() {
                 Sign in to Gemini in Chrome to connect
               </div>
               <p className="text-[11px] text-amber-800 dark:text-amber-300">
-                Open gemini.google.com with your Google account once, then click Retry — no API key needed.
+                Open gemini.google.com with your Google account once, then click Retry - no API key needed.
               </p>
               <div className="flex items-center gap-2">
                 <button
@@ -152,6 +158,27 @@ export function App() {
             onDecideApproval={agent.decideApproval}
             onResolveHandoff={agent.resolveHandoff}
           />
+
+          {agent.actionNotice && (
+            <div
+              data-testid="action-notice-banner"
+              className={`mx-3 mb-2 px-3 py-2 rounded-xl border text-xs flex items-center justify-between gap-2 ${
+                agent.actionNotice.level === 'error'
+                  ? 'border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/60 text-red-700 dark:text-red-200'
+                  : 'border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/50 text-blue-800 dark:text-blue-200'
+              }`}
+            >
+              <span>{agent.actionNotice.message}</span>
+              <button
+                type="button"
+                aria-label="Dismiss notice"
+                onClick={agent.dismissActionNotice}
+                className="p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
 
           <Composer
             authProvider={agent.settings.authProvider}

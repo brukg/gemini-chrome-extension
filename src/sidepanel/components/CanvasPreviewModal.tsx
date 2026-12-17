@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Check, Code2, Copy, Download, Eye, X } from 'lucide-react';
+import { copyTextSafely } from '../../shared/messaging';
 
 interface CanvasPreviewModalProps {
   code: string;
@@ -73,9 +74,11 @@ export function CanvasPreviewModal({ code, language, onClose }: CanvasPreviewMod
             <button
               type="button"
               onClick={() => {
-                void navigator.clipboard.writeText(code);
-                setCopied(true);
-                setTimeout(() => setCopied(false), 1400);
+                void copyTextSafely(code).then((ok) => {
+                  if (!ok) return;
+                  setCopied(true);
+                  setTimeout(() => setCopied(false), 1400);
+                });
               }}
               className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
               title="Copy code"

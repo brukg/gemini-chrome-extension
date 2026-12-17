@@ -423,7 +423,8 @@ export type BackgroundToPanelEvent =
   | { type: 'CONNECTION_RESULT'; requestType: 'TEST_CONNECTION' | 'SYNC_MODELS'; ok: boolean; models?: ModelOption[]; error?: string }
   | { type: 'SCHEDULES_UPDATED'; schedules: ScheduledTask[]; scheduleLogs: ScheduleRunLog[] }
   | { type: 'SHORTCUTS_UPDATED'; shortcuts: WorkflowShortcut[] }
-  | { type: 'CONVERSATIONS_UPDATED'; conversations: Conversation[] };
+  | { type: 'CONVERSATIONS_UPDATED'; conversations: Conversation[] }
+  | { type: 'ACTION_NOTICE'; level: 'info' | 'error'; message: string };
 
 export type ContentRequest =
   | { type: 'PING' }

@@ -6,6 +6,8 @@ export type SelectionToolbarAction = 'ask' | 'explain' | 'summarize' | 'translat
 let toolbarEnabled = true;
 let installed = false;
 let toolbarEl: HTMLElement | null = null;
+let toastEl: HTMLElement | null = null;
+let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let currentSelectionText = '';
 
 function isEditableElement(node: Node | null): boolean {
@@ -27,6 +29,22 @@ function hideToolbar(): void {
   if (toolbarEl) {
     toolbarEl.style.display = 'none';
   }
+}
+
+function showToast(message: string): void {
+  const root = ensureOverlayRoot();
+  if (!toastEl || !toastEl.isConnected) {
+    toastEl = document.createElement('div');
+    toastEl.className = 'sel-toast';
+    toastEl.setAttribute('data-testid', 'gemini-selection-toast');
+    root.appendChild(toastEl);
+  }
+  toastEl.textContent = message;
+  toastEl.style.display = 'inline-flex';
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    if (toastEl) toastEl.style.display = 'none';
+  }, 3500);
 }
 
 function ensureToolbar(): HTMLElement {
@@ -69,6 +87,24 @@ function ensureToolbar(): HTMLElement {
       color: #ffffff;
     }
     .sel-spark { color: #93c5fd; font-size: 12px; }
+    .sel-toast {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      display: none;
+      align-items: center;
+      gap: 6px;
+      background: rgba(15, 23, 42, 0.96);
+      color: #f8fafc;
+      border: 1px solid rgba(96, 165, 250, 0.5);
+      border-radius: 10px;
+      padding: 8px 12px;
+      font-size: 12px;
+      font-weight: 500;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+      pointer-events: auto;
+      z-index: 2147483647;
+    }
   `;
   root.appendChild(style);
 
@@ -96,21 +132,36 @@ function ensureToolbar(): HTMLElement {
       btn.appendChild(sp);
     }
     btn.appendChild(document.createTextNode(act.label));
-    btn.addEventListener('mousedown', (e) => e.preventDefault());
-    btn.addEventListener('click', () => {
-      if (!currentSelectionText) return;
+    btn.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    btn.addEventListener('mouseup', (e) => {
+      e.stopPropagation();
+    });
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const textToSend = currentSelectionText || window.getSelection()?.toString().trim() || '';
+      hideToolbar();
+      if (!textToSend) return;
       if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
-        chrome.runtime
+        void chrome.runtime
           .sendMessage({
             type: 'SELECTION_TOOLBAR_ACTION',
             action: act.id,
-            text: currentSelectionText,
+            text: textToSend,
             url: location.href,
             title: document.title,
           })
-          .catch(() => {});
+          .then((res: { delivered?: boolean; queued?: boolean } | undefined) => {
+            if (res && res.delivered === false && res.queued === true) {
+              showToast('Queued for Gemini - open Side Panel (Alt+G) to view');
+            }
+          })
+          .catch(() => {
+            showToast('Extension updated - refresh this tab to reconnect');
+          });
       }
-      hideToolbar();
     });
     bar.appendChild(btn);
   }
@@ -169,11 +220,30 @@ export function setSelectionToolbarEnabled(enabled: boolean): void {
   if (!enabled) hideToolbar();
 }
 
+export function resetSelectionToolbarForTest(): void {
+  toolbarEnabled = true;
+  toolbarEl?.remove();
+  toastEl?.remove();
+  toolbarEl = null;
+  toastEl = null;
+  currentSelectionText = '';
+  if (toastTimer) {
+    clearTimeout(toastTimer);
+    toastTimer = null;
+  }
+}
+
 export function installSelectionToolbar(): void {
   if (installed || typeof document === 'undefined') return;
   installed = true;
 
-  document.addEventListener('mouseup', () => {
+  document.addEventListener('mouseup', (e) => {
+    const target = e.target as Node | null;
+    const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+    const insideOverlay =
+      (target instanceof Element && Boolean(target.closest(`#${OVERLAY_ROOT_ID}`))) ||
+      path.some((node) => node instanceof Element && node.id === OVERLAY_ROOT_ID);
+    if (insideOverlay) return;
     setTimeout(updateToolbarFromSelection, 20);
   });
   document.addEventListener('keyup', (e) => {

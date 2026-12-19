@@ -10,10 +10,9 @@ jobs:
   release:
     runs-on: ubuntu-latest
     env:
+      CWS_SERVICE_ACCOUNT_JSON: ${{ secrets.CWS_SERVICE_ACCOUNT_JSON }}
+      CWS_PUBLISHER_ID: ${{ secrets.CWS_PUBLISHER_ID }}
       CWS_EXTENSION_ID: ${{ secrets.CWS_EXTENSION_ID }}
-      CWS_CLIENT_ID: ${{ secrets.CWS_CLIENT_ID }}
-      CWS_CLIENT_SECRET: ${{ secrets.CWS_CLIENT_SECRET }}
-      CWS_REFRESH_TOKEN: ${{ secrets.CWS_REFRESH_TOKEN }}
 
     steps:
       - name: Checkout repository
@@ -34,41 +33,133 @@ jobs:
       - name: Run unit tests
         run: npm test
 
-      - name: Package extension zip
-        run: npm run package
+      - name: Package GitHub & CWS extension zips
+        run: |
+          npm run package
+          npm run package:cws
 
-      - name: Upload release zip artifact
+      - name: Upload release zip artifacts
         uses: actions/upload-artifact@v4
         with:
           name: side-panel-agent-for-gemini-zip
           path: release/*.zip
 
-      - name: Upload & Publish to Chrome Web Store
-        if: ${{ env.CWS_EXTENSION_ID != '' && env.CWS_CLIENT_ID != '' && env.CWS_CLIENT_SECRET != '' && env.CWS_REFRESH_TOKEN != '' }}
+      - name: Upload & Publish to Chrome Web Store (API v2)
+        if: ${{ env.CWS_SERVICE_ACCOUNT_JSON != '' && env.CWS_PUBLISHER_ID != '' && env.CWS_EXTENSION_ID != '' }}
         run: |
-          set -euo pipefail
-          ZIP_FILE=$(ls release/*.zip | head -n 1)
-          CWS_STAGE=$(mktemp -d)
-          unzip -q "${ZIP_FILE}" -d "${CWS_STAGE}"
-          node -e "const fs = require('node:fs'); const p = '${CWS_STAGE}/manifest.json'; const m = JSON.parse(fs.readFileSync(p, 'utf8')); delete m.key; fs.writeFileSync(p, JSON.stringify(m, null, 2) + '\n');"
-          CWS_ZIP="/tmp/cws-upload.zip"
-          (cd "${CWS_STAGE}" && zip -r -q "${CWS_ZIP}" .)
-          ACCESS_TOKEN=$(curl -sS -X POST "https://oauth2.googleapis.com/token" \
-            -d "client_id=${CWS_CLIENT_ID}" \
-            -d "client_secret=${CWS_CLIENT_SECRET}" \
-            -d "refresh_token=${CWS_REFRESH_TOKEN}" \
-            -d "grant_type=refresh_token" | node -e "const d = JSON.parse(require('fs').readFileSync(0,'utf8')); if(!d.access_token) process.exit(1); console.log(d.access_token);")
+          node --input-type=module <<'EOF'
+          import crypto from 'node:crypto';
+          import fs from 'node:fs';
 
-          echo "Uploading ${CWS_ZIP} (derived from ${ZIP_FILE}) to Chrome Web Store item ${CWS_EXTENSION_ID}..."
-          curl -sS -f -X PUT \
-            -H "Authorization: Bearer ${ACCESS_TOKEN}" \
-            -H "x-goog-api-version: 2" \
-            -T "${CWS_ZIP}" \
-            "https://www.googleapis.com/upload/chromewebstore/v1.1/items/${CWS_EXTENSION_ID}"
+          const sa = JSON.parse(process.env.CWS_SERVICE_ACCOUNT_JSON);
+          const publisherId = process.env.CWS_PUBLISHER_ID.trim();
+          const itemId = process.env.CWS_EXTENSION_ID.trim();
+          const zipPath = 'release/side-panel-agent-for-gemini-cws.zip';
 
-          echo "Publishing item ${CWS_EXTENSION_ID}..."
-          curl -sS -f -X POST \
-            -H "Authorization: Bearer ${ACCESS_TOKEN}" \
-            -H "x-goog-api-version: 2" \
-            -H "Content-Length: 0" \
-            "https://www.googleapis.com/chromewebstore/v1.1/items/${CWS_EXTENSION_ID}/publish"
+          function base64url(input) {
+            return Buffer.from(input)
+              .toString('base64')
+              .replace(/=/g, '')
+              .replace(/\+/g, '-')
+              .replace(/\//g, '_');
+          }
+
+          async function getAccessToken() {
+            const now = Math.floor(Date.now() / 1000);
+            const header = base64url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
+            const claim = base64url(
+              JSON.stringify({
+                iss: sa.client_email,
+                scope: 'https://www.googleapis.com/auth/chromewebstore',
+                aud: 'https://oauth2.googleapis.com/token',
+                iat: now,
+                exp: now + 3600,
+              })
+            );
+            const unsigned = `${header}.${claim}`;
+            const sig = crypto
+              .createSign('RSA-SHA256')
+              .update(unsigned)
+              .end()
+              .sign(sa.private_key);
+            const assertion = `${unsigned}.${base64url(sig)}`;
+
+            const res = await fetch('https://oauth2.googleapis.com/token', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+              body: new URLSearchParams({
+                grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+                assertion,
+              }),
+            });
+            const text = await res.text();
+            if (!res.ok) {
+              throw new Error(`OAuth token exchange failed (${res.status}): ${text}`);
+            }
+            const data = JSON.parse(text);
+            if (!data.access_token) {
+              throw new Error(`Missing access_token in response: ${text}`);
+            }
+            return data.access_token;
+          }
+
+          const token = await getAccessToken();
+          const zipBuffer = fs.readFileSync(zipPath);
+
+          const uploadUrl = `https://chromewebstore.googleapis.com/upload/v2/publishers/${publisherId}/items/${itemId}:upload`;
+          console.log(`Uploading ${zipPath} (${zipBuffer.length} bytes) to ${uploadUrl}`);
+          const uploadRes = await fetch(uploadUrl, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': 'application/zip',
+            },
+            body: zipBuffer,
+          });
+          const uploadText = await uploadRes.text();
+          console.log(`Upload response (${uploadRes.status}): ${uploadText}`);
+          if (!uploadRes.ok) {
+            throw new Error(`CWS upload failed (${uploadRes.status}): ${uploadText}`);
+          }
+
+          const uploadData = uploadText ? JSON.parse(uploadText) : {};
+          if (uploadData.uploadState === 'IN_PROGRESS') {
+            const statusUrl = `https://chromewebstore.googleapis.com/v2/publishers/${publisherId}/items/${itemId}:fetchStatus`;
+            for (let i = 0; i < 12; i++) {
+              await new Promise((r) => setTimeout(r, 5000));
+              const statusRes = await fetch(statusUrl, {
+                headers: { Authorization: `Bearer ${token}` },
+              });
+              const statusText = await statusRes.text();
+              console.log(`Status poll #${i + 1} (${statusRes.status}): ${statusText}`);
+              if (!statusRes.ok) {
+                throw new Error(`CWS fetchStatus failed (${statusRes.status}): ${statusText}`);
+              }
+              const statusData = statusText ? JSON.parse(statusText) : {};
+              if (statusData.lastAsyncUploadState && statusData.lastAsyncUploadState !== 'IN_PROGRESS') {
+                if (statusData.lastAsyncUploadState === 'FAILED') {
+                  throw new Error(`CWS async upload failed: ${statusText}`);
+                }
+                break;
+              }
+            }
+          } else if (uploadData.uploadState === 'FAILED') {
+            throw new Error(`CWS upload reported FAILED: ${uploadText}`);
+          }
+
+          const publishUrl = `https://chromewebstore.googleapis.com/v2/publishers/${publisherId}/items/${itemId}:publish`;
+          console.log(`Publishing item via ${publishUrl}`);
+          const pubRes = await fetch(publishUrl, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': 'application/json',
+            },
+            body: '{}',
+          });
+          const pubText = await pubRes.text();
+          console.log(`Publish response (${pubRes.status}): ${pubText}`);
+          if (!pubRes.ok) {
+            throw new Error(`CWS publish failed (${pubRes.status}): ${pubText}`);
+          }
+          EOF

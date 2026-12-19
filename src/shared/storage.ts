@@ -10,6 +10,7 @@ import type {
 export const STORAGE_KEYS = {
   SETTINGS: 'gemini_chrome_settings',
   CONVERSATIONS: 'gemini_chrome_conversations',
+  ACTIVE_CONVERSATION_ID: 'gemini_chrome_active_conversation_id',
   SHORTCUTS: 'gemini_chrome_shortcuts',
   SCHEDULES: 'gemini_chrome_schedules',
   SCHEDULE_LOGS: 'gemini_chrome_schedule_logs',
@@ -21,6 +22,7 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   authProvider: 'web',
   geminiWebUrl: DEFAULT_GEMINI_WEB_URL,
   webModel: 'Fast',
+  webChatTitlePrefix: '[Panel]',
   apiKey: '',
   baseUrl: DEFAULT_BASE_URL,
   model: DEFAULT_MODEL_ID,
@@ -131,6 +133,10 @@ export async function getSettings(): Promise<ExtensionSettings> {
   return {
     ...DEFAULT_SETTINGS,
     ...saved,
+    webChatTitlePrefix:
+      typeof saved.webChatTitlePrefix === 'string'
+        ? saved.webChatTitlePrefix
+        : DEFAULT_SETTINGS.webChatTitlePrefix,
     maxSteps: migratedMaxSteps ?? DEFAULT_SETTINGS.maxSteps,
     maxStepsVersion: 2,
     sitePermissions: { ...DEFAULT_SETTINGS.sitePermissions, ...(saved.sitePermissions ?? {}) },
@@ -191,10 +197,42 @@ export async function saveConversation(conversation: Conversation): Promise<Conv
   return next;
 }
 
+export async function getStoredActiveConversationId(): Promise<string | null | undefined> {
+  if (typeof chrome === 'undefined' || !chrome.storage?.local) {
+    return undefined;
+  }
+  const result = await chrome.storage.local.get(STORAGE_KEYS.ACTIVE_CONVERSATION_ID);
+  const val = result[STORAGE_KEYS.ACTIVE_CONVERSATION_ID];
+  if (val === undefined) return undefined;
+  if (val === null) return null;
+  return typeof val === 'string' ? val : undefined;
+}
+
+export async function setActiveConversationId(id: string | null): Promise<void> {
+  await storageSet<string | null>(STORAGE_KEYS.ACTIVE_CONVERSATION_ID, id);
+}
+
+export async function resolveActiveConversationId(
+  conversations: Conversation[]
+): Promise<string | null> {
+  const stored = await getStoredActiveConversationId();
+  if (stored === undefined) {
+    return conversations[0]?.id ?? null;
+  }
+  if (stored === null) {
+    return null;
+  }
+  return conversations.some((c) => c.id === stored) ? stored : null;
+}
+
 export async function deleteConversation(id: string): Promise<Conversation[]> {
   const items = await listConversations();
   const next = items.filter((c) => c.id !== id);
   await storageSet(STORAGE_KEYS.CONVERSATIONS, next);
+  const storedActive = await getStoredActiveConversationId();
+  if (storedActive === id) {
+    await setActiveConversationId(null);
+  }
   return next;
 }
 

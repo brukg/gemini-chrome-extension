@@ -4,6 +4,7 @@ import {
   __resetWebClientStateForTests,
   ensureGeminiWebSession,
   listGeminiWebModels,
+  renameGeminiWebChat,
   selectGeminiWebModel,
   streamViaGeminiWeb,
 } from '../../src/background/gemini-web';
@@ -524,5 +525,149 @@ describe('gemini-web zero-tab background isolation', () => {
     expect(retryPrompts[0]).not.toContain('AVAILABLE TOOLS:');
     expect(retryPrompts[1]).toContain('AVAILABLE TOOLS:');
     expect(retryPrompts[1]).toContain('[Tool Result: read_page]');
+  });
+
+  it('renames Gemini web chats via MUAZcd, retries on 401, and never throws on HTTP 500', async () => {
+    let renameCalls = 0;
+    let lastFreq: string | null = null;
+    fetchSpy.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === 'https://gemini.google.com/app') {
+        return new Response(`"SNlM0e":"tok_rename"`, { status: 200 });
+      }
+      if (url.includes('rpcids=MUAZcd')) {
+        renameCalls++;
+        const params = new URLSearchParams(String(init?.body || ''));
+        lastFreq = params.get('f.req');
+        if (renameCalls === 1) {
+          return new Response('Unauthorized', { status: 401 });
+        }
+        if (renameCalls === 3) {
+          return new Response('Server error', { status: 500 });
+        }
+        return new Response(
+          framePayload([
+            [
+              'wrb.fr',
+              'MUAZcd',
+              JSON.stringify([null, ['c_abc123', '[Panel] Hello world']]),
+              null,
+              null,
+              null,
+              'generic',
+            ],
+          ]),
+          { status: 200 }
+        );
+      }
+      return new Response('Not found', { status: 404 });
+    });
+
+    const okRes = await renameGeminiWebChat({ cid: 'abc123', title: '[Panel] Hello world' });
+    expect(okRes).toEqual({
+      ok: true,
+      conversationId: 'c_abc123',
+      title: '[Panel] Hello world',
+    });
+    expect(renameCalls).toBe(2);
+    const outer = JSON.parse(lastFreq || '[]') as [[[string, string]]];
+    expect(outer[0][0][0]).toBe('MUAZcd');
+    expect(JSON.parse(outer[0][0][1])).toEqual([
+      null,
+      [['title']],
+      ['c_abc123', '[Panel] Hello world'],
+    ]);
+
+    const failRes = await renameGeminiWebChat({ cid: 'abc123', title: '[Panel] Hello world' });
+    expect(failRes).toEqual({ ok: false });
+  });
+
+  it('preserves syncedWebTitle across turns with the same cid and clears it when cid changes', async () => {
+    const conv: Conversation = {
+      id: 'conv_sync_title',
+      title: 'Initial chat',
+      createdAt: 1,
+      updatedAt: 1,
+      mode: 'ask',
+      model: 'gemini-web',
+      webChatMetadata: {
+        cid: 'c_same_id',
+        rid: 'r_1',
+        rcid: 'rc_1',
+        syncedWebTitle: '[Panel] Initial chat',
+      },
+      uiMessages: [],
+      apiContents: [],
+    };
+
+    let nextCid = 'c_same_id';
+    const provider = createStreamProvider(
+      { ...DEFAULT_SETTINGS, authProvider: 'web' },
+      conv.id,
+      { getWebChatMetadata: () => conv.webChatMetadata }
+    );
+
+    fetchSpy.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === 'https://gemini.google.com/app') {
+        return new Response(`"SNlM0e":"tok_sync"`, { status: 200 });
+      }
+      if (url.includes('/batchexecute')) {
+        const rpcBody: unknown[] = new Array(18).fill(null);
+        rpcBody[14] = 1000;
+        rpcBody[15] = [];
+        return new Response(framePayload([['wrb.fr', 'otAQ7b', JSON.stringify(rpcBody)]]), { status: 200 });
+      }
+      if (url.includes('/StreamGenerate')) {
+        const innerResp: unknown[] = new Array(5).fill(null);
+        innerResp[1] = [nextCid, 'r_2'];
+        innerResp[4] = [['rc_2', ['Answer']]];
+        return new Response(framePayload([['wrb.fr', null, JSON.stringify(innerResp)]]), { status: 200 });
+      }
+      return new Response('Not found', { status: 404 });
+    });
+
+    await runAgentTurn(
+      {
+        streamGenerate: provider,
+        executeTool: async () => ({ ok: true, risk: 'read' }),
+        setOverlay: async () => {},
+        saveConversation: async () => {},
+      },
+      {
+        conversation: conv,
+        userText: 'Turn 2',
+        attachments: [],
+        mode: 'ask',
+        model: 'gemini-web',
+        settings: DEFAULT_SETTINGS,
+        activeTab: null,
+        attachedTabs: [],
+        signal: new AbortController().signal,
+      }
+    );
+    expect(conv.webChatMetadata?.syncedWebTitle).toBe('[Panel] Initial chat');
+
+    nextCid = 'c_different_id';
+    await runAgentTurn(
+      {
+        streamGenerate: provider,
+        executeTool: async () => ({ ok: true, risk: 'read' }),
+        setOverlay: async () => {},
+        saveConversation: async () => {},
+      },
+      {
+        conversation: conv,
+        userText: 'Turn 3',
+        attachments: [],
+        mode: 'ask',
+        model: 'gemini-web',
+        settings: DEFAULT_SETTINGS,
+        activeTab: null,
+        attachedTabs: [],
+        signal: new AbortController().signal,
+      }
+    );
+    expect(conv.webChatMetadata?.syncedWebTitle).toBeUndefined();
   });
 });

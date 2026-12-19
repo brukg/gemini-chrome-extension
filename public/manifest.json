@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Side Panel Agent for Gemini",
   "short_name": "Gemini Panel",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAspz3L5Be9kH4SfovEe94z+3eFZoCmIki911K2GNx8pKaAa8pO8XG78qDMKeqJdPkaFu+YwMBjtHUaw35W/U+W+KOP/0y12nXXkf7ZLW2UJYGUnu+3+S40ICiDQtapCAmdtDS1275NSfruqR7ZNl/V0c4Rjnu7kz62E90aeGbBz4fhj1Y4KYG5HJ4LYGPFZPnn6q5IMeo6Mvu+WLHVw0FTi8z1IYs1e5eY27EfULxJQc0yRygRJdyoy+Go6hCoEwNIb+qZIsD8moW1F4GjWqLwqh+7BcZJgXJWWYeylchXMOAGXHsGf2Ur3iCmYQZMPu9Ynq8VmxPrE0jbGxi+SD7iQIDAQAB",
   "description": "Unofficial Chrome Side Panel assistant and browser agent for Google Gemini - chat, inspect, and automate across any tab.",
   "permissions": [

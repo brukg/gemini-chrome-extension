@@ -83,6 +83,8 @@ export function useAgentPort() {
   );
 
   const initializedPrefsRef = useRef(false);
+  const activeConversationIdRef = useRef<string | null>(null);
+  activeConversationIdRef.current = activeConversationId;
   const prevRecordingActiveRef = useRef(false);
   const lastHandledQueuedIdRef = useRef<string | null>(null);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -187,11 +189,17 @@ export function useAgentPort() {
 
           if (!initializedPrefsRef.current) {
             initializedPrefsRef.current = true;
+            setActiveConversationId(s.activeConversationId ?? null);
             setMode(s.settings.defaultMode);
             setModel(s.settings.model);
             setWebModel(s.webSession.currentModel || s.settings.webModel || 'Fast');
             setPermissionMode(s.settings.permissionMode);
             setAutoAttachPageContext(s.settings.autoAttachPageContext);
+          } else if (
+            !activeConversationIdRef.current ||
+            !s.conversations.some((c) => c.id === activeConversationIdRef.current)
+          ) {
+            setActiveConversationId(s.activeConversationId ?? null);
           }
 
           if (s.queuedAction) {
@@ -229,6 +237,10 @@ export function useAgentPort() {
 
         case 'CONVERSATIONS_UPDATED':
           setConversations(event.conversations);
+          break;
+
+        case 'ACTIVE_CONVERSATION_UPDATED':
+          setActiveConversationId(event.conversationId);
           break;
 
         case 'CONVERSATION_UPDATED':
@@ -604,6 +616,14 @@ export function useAgentPort() {
     post({ type: 'OPEN_GEMINI_SIGNIN' });
   }, [post]);
 
+  const selectConversation = useCallback(
+    (id: string | null) => {
+      setActiveConversationId(id);
+      post({ type: 'SET_ACTIVE_CONVERSATION', conversationId: id });
+    },
+    [post]
+  );
+
   const newChat = useCallback(() => {
     if (activeRun) {
       post({ type: 'ABORT_RUN', runId: activeRun.runId });
@@ -613,6 +633,7 @@ export function useAgentPort() {
     setAttachments([]);
     setPendingApproval(null);
     setPendingHandoff(null);
+    post({ type: 'SET_ACTIVE_CONVERSATION', conversationId: null });
     if (settings.authProvider === 'web') {
       post({ type: 'START_NEW_WEB_CHAT' });
     }
@@ -626,7 +647,7 @@ export function useAgentPort() {
     conversations,
     activeConversation,
     activeConversationId,
-    setActiveConversationId,
+    setActiveConversationId: selectConversation,
     shortcuts,
     schedules,
     scheduleLogs,

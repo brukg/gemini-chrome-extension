@@ -5,6 +5,7 @@ import type {
 } from '../gemini/client';
 import {
   buildBatchExecuteRequest,
+  buildRenameChatRequest,
   buildStreamGenerateRequest,
   computeSapisidHash,
   DEFAULT_GEMINI_LANGUAGE,
@@ -14,8 +15,10 @@ import {
   type GeminiEndpoints,
   GeminiStreamFrameParser,
   getNestedValue,
+  normalizeGeminiCid,
   parseCandidateData,
   parseInitPageHtml,
+  parseRenameChatResponse,
   parseUserStatusRpc,
   resolveGeminiEndpoints,
   resolveWebModel,
@@ -905,15 +908,81 @@ async function executeStreamAttempt(opts: {
     ? (opts.existingMetadata.turnIndex ?? 1) + 1
     : 1;
   const toolsBootstrapped = Boolean(opts.hasTools || opts.existingMetadata?.toolsBootstrapped);
+  const syncedWebTitle =
+    cid && cid === opts.existingMetadata?.cid ? opts.existingMetadata?.syncedWebTitle : undefined;
 
   return {
     fullText,
     fullThought,
     generatedImages,
     metadata: cid
-      ? { cid, rid, rcid, contextStr, turnIndex: nextTurnIndex, toolsBootstrapped }
+      ? { cid, rid, rcid, contextStr, turnIndex: nextTurnIndex, toolsBootstrapped, syncedWebTitle }
       : opts.existingMetadata,
   };
+}
+
+export async function renameGeminiWebChat(opts: {
+  cid: string;
+  title: string;
+  geminiWebUrl?: string;
+  signal?: AbortSignal;
+}): Promise<{ ok: boolean; conversationId?: string; title?: string }> {
+  try {
+    const normalizedCid = normalizeGeminiCid(opts.cid);
+    const cleanTitle = opts.title.trim();
+    if (!normalizedCid || !cleanTitle) {
+      return { ok: false };
+    }
+
+    const webUrl = opts.geminiWebUrl || DEFAULT_GEMINI_WEB_URL;
+    let session = await initGeminiWebSession(webUrl, false, opts.signal);
+    if (!session) {
+      return { ok: false };
+    }
+
+    const sendOnce = async (activeSession: CachedWebSession): Promise<Response> => {
+      const authHeader = await getAuthHeaderForOrigin(activeSession.endpoints.origin);
+      const req = buildRenameChatRequest({
+        endpoints: activeSession.endpoints,
+        cid: normalizedCid,
+        title: cleanTitle,
+        accessToken: activeSession.accessToken,
+        buildLabel: activeSession.buildLabel,
+        sessionId: activeSession.sessionId,
+        language: activeSession.language,
+        reqId: nextReqId(activeSession),
+        clientSessionUuid: activeSession.clientSessionUuid,
+        authHeader,
+      });
+
+      return fetch(req.url, {
+        method: 'POST',
+        credentials: 'include',
+        headers: req.headers,
+        body: req.body,
+        signal: opts.signal,
+      });
+    };
+
+    let res = await sendOnce(session);
+    if (res.status === 401 || res.status === 403) {
+      cachedSession = null;
+      const refreshed = await initGeminiWebSession(webUrl, true, opts.signal);
+      if (!refreshed) {
+        return { ok: false };
+      }
+      session = refreshed;
+      res = await sendOnce(session);
+    }
+
+    if (!res.ok) {
+      return { ok: false };
+    }
+
+    return parseRenameChatResponse(await res.text());
+  } catch {
+    return { ok: false };
+  }
 }
 
 export async function streamViaGeminiWeb(

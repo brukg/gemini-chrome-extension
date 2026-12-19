@@ -14,6 +14,7 @@ export interface WebChatMetadata {
   contextStr?: string;
   turnIndex?: number;
   toolsBootstrapped?: boolean;
+  syncedWebTitle?: string;
 }
 
 export interface WebModelOption {
@@ -56,6 +57,7 @@ export interface ExtensionSettings {
   authProvider: AuthProvider;
   geminiWebUrl: string;
   webModel: string;
+  webChatTitlePrefix: string;
   apiKey: string;
   baseUrl: string;
   model: string;
@@ -340,6 +342,7 @@ export interface ExtensionStateSnapshot {
   settings: ExtensionSettings;
   webSession: WebSessionStatus;
   conversations: Conversation[];
+  activeConversationId: string | null;
   shortcuts: WorkflowShortcut[];
   schedules: ScheduledTask[];
   scheduleLogs: ScheduleRunLog[];
@@ -391,6 +394,7 @@ export type PanelToBackgroundMessage =
   | { type: 'TEST_CONNECTION'; apiKey: string; baseUrl: string }
   | { type: 'SYNC_MODELS'; apiKey?: string; baseUrl?: string }
   | { type: 'UPDATE_SETTINGS'; settings: Partial<ExtensionSettings> }
+  | { type: 'SET_ACTIVE_CONVERSATION'; conversationId: string | null }
   | { type: 'DELETE_CONVERSATION'; conversationId: string }
   | { type: 'SAVE_SHORTCUT'; shortcut: WorkflowShortcut }
   | { type: 'DELETE_SHORTCUT'; shortcutId: string }
@@ -424,6 +428,7 @@ export type BackgroundToPanelEvent =
   | { type: 'SCHEDULES_UPDATED'; schedules: ScheduledTask[]; scheduleLogs: ScheduleRunLog[] }
   | { type: 'SHORTCUTS_UPDATED'; shortcuts: WorkflowShortcut[] }
   | { type: 'CONVERSATIONS_UPDATED'; conversations: Conversation[] }
+  | { type: 'ACTIVE_CONVERSATION_UPDATED'; conversationId: string | null }
   | { type: 'ACTION_NOTICE'; level: 'info' | 'error'; message: string };
 
 export type ContentRequest =

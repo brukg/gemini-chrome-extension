@@ -1,15 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildModelSelectionHeaders,
+  buildRenameChatRequest,
   buildStreamGenerateRequest,
   computeAccountCapacity,
   computeSapisidHash,
   extractJsonFrames,
   extractStreamErrorCode,
+  formatPrefixedWebChatTitle,
+  GEMINI_RENAME_CHAT_RPC_ID,
   GeminiStreamFrameParser,
   getJspbField,
+  normalizeGeminiCid,
   parseCandidateData,
   parseInitPageHtml,
+  parseRenameChatResponse,
   parseUserStatusRpc,
   resolveGeminiEndpoints,
   resolveWebModel,
@@ -208,5 +213,66 @@ describe('gemini web-http protocol & parsers', () => {
     expect(getJspbField(sparse, 7)).toBeTruthy();
 
     expect(extractStreamErrorCode(['wrb.fr', null, null, null, null, [null, null, [[null, [1052]]]]])).toBe(1052);
+  });
+
+  it('formats prefixed titles, builds MUAZcd rename requests, and parses rename responses', () => {
+    expect(normalizeGeminiCid('abc123')).toBe('c_abc123');
+    expect(normalizeGeminiCid('c_abc123')).toBe('c_abc123');
+    expect(normalizeGeminiCid('   ')).toBe('');
+
+    expect(formatPrefixedWebChatTitle('  Revenue   report ', '[Panel]')).toBe(
+      '[Panel] Revenue report'
+    );
+    expect(formatPrefixedWebChatTitle('[panel] Already prefixed', '[Panel]')).toBe(
+      '[panel] Already prefixed'
+    );
+    expect(formatPrefixedWebChatTitle('Something', '   ')).toBeNull();
+    expect(formatPrefixedWebChatTitle('A'.repeat(120), '[Panel]', 40)?.length).toBeLessThanOrEqual(40);
+
+    const endpoints = resolveGeminiEndpoints('https://gemini.google.com/app');
+    const req = buildRenameChatRequest({
+      endpoints,
+      cid: 'e314bf90da4c7254',
+      title: '[Panel] TP-Link password',
+      accessToken: 'tok_xyz',
+      buildLabel: 'boq_1',
+      sessionId: 'sid_1',
+      language: 'en',
+      reqId: 10000,
+      clientSessionUuid: 'uuid-1',
+    });
+
+    const parsedUrl = new URL(req.url);
+    expect(parsedUrl.searchParams.get('rpcids')).toBe(GEMINI_RENAME_CHAT_RPC_ID);
+    const outer = JSON.parse(req.body.get('f.req') || '[]') as [[[string, string, null, string]]];
+    expect(outer[0][0][0]).toBe('MUAZcd');
+    expect(JSON.parse(outer[0][0][1])).toEqual([
+      null,
+      [['title']],
+      ['c_e314bf90da4c7254', '[Panel] TP-Link password'],
+    ]);
+
+    const validResp = `)]}'\n\n${frameLine([
+      [
+        'wrb.fr',
+        'MUAZcd',
+        JSON.stringify([null, ['c_e314bf90da4c7254', '[Panel] TP-Link password']]),
+        null,
+        null,
+        null,
+        'generic',
+      ],
+    ])}`;
+    expect(parseRenameChatResponse(validResp)).toEqual({
+      ok: true,
+      conversationId: 'c_e314bf90da4c7254',
+      title: '[Panel] TP-Link password',
+    });
+
+    const wrongRpcResp = `)]}'\n\n${frameLine([
+      ['wrb.fr', 'otAQ7b', JSON.stringify([null, ['c_1', 'Wrong']]), null, null, null, 'generic'],
+    ])}`;
+    expect(parseRenameChatResponse(wrongRpcResp)).toEqual({ ok: false });
+    expect(parseRenameChatResponse('not json')).toEqual({ ok: false });
   });
 });

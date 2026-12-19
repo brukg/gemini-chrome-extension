@@ -64,6 +64,7 @@ function writeSseChunk(res, obj) {
 }
 
 function startMockServer() {
+  const renamedChats = [];
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url || '/', 'http://127.0.0.1');
 
@@ -145,6 +146,31 @@ function startMockServer() {
     if (req.method === 'POST' && url.pathname === '/_/BardChatUi/data/batchexecute') {
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
+      const rpcId = url.searchParams.get('rpcids');
+      if (rpcId === 'MUAZcd') {
+        const rawBody = Buffer.concat(chunks).toString('utf8');
+        const params = new URLSearchParams(rawBody);
+        const fReq = JSON.parse(params.get('f.req') || '[]');
+        const args = JSON.parse(fReq?.[0]?.[0]?.[1] || '[]');
+        const cid = String(args?.[2]?.[0] || '');
+        const title = String(args?.[2]?.[1] || '');
+        renamedChats.push({ cid, title });
+        res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end(
+          framePayload([
+            [
+              'wrb.fr',
+              'MUAZcd',
+              JSON.stringify([null, [cid, title, null, null, null, [1790769743, 0], null, null, null, 2]]),
+              null,
+              null,
+              null,
+              'generic',
+            ],
+          ])
+        );
+        return;
+      }
       const rpcBody = new Array(18).fill(null);
       rpcBody[14] = 1000;
       rpcBody[15] = [
@@ -305,7 +331,7 @@ function startMockServer() {
   return new Promise((resolve) => {
     server.listen(0, '127.0.0.1', () => {
       const addr = server.address();
-      resolve({ server, port: addr.port });
+      resolve({ server, port: addr.port, renamedChats });
     });
   });
 }
@@ -315,7 +341,7 @@ async function run() {
     throw new Error('dist/ not found. Run npm run build first.');
   }
 
-  const { server, port } = await startMockServer();
+  const { server, port, renamedChats } = await startMockServer();
   const baseUrl = `http://127.0.0.1:${port}`;
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gemini-chrome-e2e-'));
   let context = null;
@@ -482,6 +508,44 @@ async function run() {
       { timeout: 15000 }
     );
     await sidepanelPage.waitForSelector('[data-testid="send-btn"]', { timeout: 10000 });
+
+    // Verify Gemini Web chat titles were auto-prefixed with [Panel] via MUAZcd RPC
+    const renameDeadline = Date.now() + 5000;
+    while (
+      Date.now() < renameDeadline &&
+      !renamedChats.some((entry) => entry.title.startsWith('[Panel] '))
+    ) {
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    assert.ok(
+      renamedChats.some((entry) => entry.title.startsWith('[Panel] ')),
+      `Expected MUAZcd rename with [Panel] prefix, got: ${JSON.stringify(renamedChats)}`
+    );
+
+    // Verify reloading Side Panel restores the active conversation automatically
+    await sidepanelPage.reload({ waitUntil: 'domcontentloaded' });
+    await sidepanelPage.waitForSelector('[data-testid="send-btn"]', { timeout: 10000 });
+    await sidepanelPage.waitForFunction(
+      () => document.body.innerText.includes('Follow-up in canvas chat'),
+      null,
+      { timeout: 10000 }
+    );
+
+    // Verify clicking New Chat persists null so reload stays on blank New Chat screen
+    await sidepanelPage.click('button[aria-label="New Chat"]');
+    await sidepanelPage.waitForFunction(
+      () => !document.body.innerText.includes('Follow-up in canvas chat'),
+      null,
+      { timeout: 5000 }
+    );
+    await sidepanelPage.reload({ waitUntil: 'domcontentloaded' });
+    await sidepanelPage.waitForSelector('[data-testid="send-btn"]', { timeout: 10000 });
+    await sidepanelPage.waitForTimeout(300);
+    const bodyAfterNewChatReload = await sidepanelPage.evaluate(() => document.body.innerText);
+    assert.ok(
+      !bodyAfterNewChatReload.includes('Follow-up in canvas chat'),
+      'Expected reload after New Chat to stay on blank New Chat screen'
+    );
 
     // Verify ZERO extra Gemini tabs were created anywhere during session check, model switch, chats, or history resume
     assert.equal(

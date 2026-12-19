@@ -1,4 +1,5 @@
 import { validateConnection } from '../gemini/client';
+import { formatPrefixedWebChatTitle } from '../gemini/web-http';
 import { buildAttachmentsContextBlock } from '../shared/attachments';
 import {
   COMMAND_IDS,
@@ -15,14 +16,17 @@ import {
   deleteShortcut,
   getConversation,
   getSettings,
+  getStoredActiveConversationId,
   listConversations,
   listScheduleLogs,
   listSchedules,
   listShortcuts,
+  resolveActiveConversationId,
   saveConversation,
   saveSchedule,
   saveSettings,
   saveShortcut,
+  setActiveConversationId,
   updateSitePermission,
 } from '../shared/storage';
 import type {
@@ -51,6 +55,7 @@ import {
   openGeminiDrivePicker,
   openGeminiSignInTab,
   probeExistingWebSession,
+  renameGeminiWebChat,
   selectGeminiWebModel,
   startNewGeminiWebChat,
 } from './gemini-web';
@@ -138,6 +143,11 @@ async function buildStateSnapshot(): Promise<ExtensionStateSnapshot> {
   ]);
 
   currentSettingsCache = settings;
+  const activeConversationId =
+    activeRunInfo?.conversationId &&
+    conversations.some((c) => c.id === activeRunInfo?.conversationId)
+      ? activeRunInfo.conversationId
+      : await resolveActiveConversationId(conversations);
   const webSession =
     settings.authProvider === 'web'
       ? await probeExistingWebSession(settings.geminiWebUrl)
@@ -147,6 +157,7 @@ async function buildStateSnapshot(): Promise<ExtensionStateSnapshot> {
     settings,
     webSession,
     conversations,
+    activeConversationId,
     shortcuts,
     schedules,
     scheduleLogs,
@@ -228,6 +239,52 @@ async function buildPageContextString(
   };
 }
 
+function syncGeminiWebChatTitleIfNeeded(
+  conversation: Conversation,
+  settings: ExtensionSettings
+): Promise<void> {
+  return (async () => {
+    if (settings.authProvider !== 'web') return;
+    const cid = conversation.webChatMetadata?.cid;
+    if (!cid) return;
+
+    const prefixedTitle = formatPrefixedWebChatTitle(
+      conversation.title,
+      settings.webChatTitlePrefix
+    );
+    if (!prefixedTitle) return;
+    if (conversation.webChatMetadata?.syncedWebTitle === prefixedTitle) return;
+
+    let res = await renameGeminiWebChat({
+      cid,
+      title: prefixedTitle,
+      geminiWebUrl: settings.geminiWebUrl,
+    });
+    if (!res.ok) {
+      await new Promise((r) => setTimeout(r, 1200));
+      res = await renameGeminiWebChat({
+        cid,
+        title: prefixedTitle,
+        geminiWebUrl: settings.geminiWebUrl,
+      });
+    }
+
+    if (res.ok) {
+      const latest = await getConversation(conversation.id);
+      if (latest && latest.webChatMetadata?.cid === cid) {
+        latest.webChatMetadata = {
+          ...latest.webChatMetadata,
+          syncedWebTitle: prefixedTitle,
+        };
+        const list = await saveConversation(latest);
+        broadcast({ type: 'CONVERSATIONS_UPDATED', conversations: list });
+      }
+    }
+  })().catch(() => {
+    // Non-fatal: never interrupt chat flows if title rename fails
+  });
+}
+
 async function handleSendMessage(msg: Extract<PanelToBackgroundMessage, { type: 'SEND_MESSAGE' }>): Promise<void> {
   if (activeRunController) {
     abortCurrentRun();
@@ -257,6 +314,8 @@ async function handleSendMessage(msg: Extract<PanelToBackgroundMessage, { type: 
       apiContents: [],
     };
   }
+
+  await setActiveConversationId(conversation.id);
 
   const runId = createId('run');
   const controller = new AbortController();
@@ -382,6 +441,7 @@ async function handleSendMessage(msg: Extract<PanelToBackgroundMessage, { type: 
     );
 
     broadcast({ type: 'RUN_COMPLETE', runId, conversation: finalConv });
+    void syncGeminiWebChatTitleIfNeeded(finalConv, effectiveSettings);
   } catch (err) {
     const errorMessage = err instanceof Error ? err.message : String(err);
     broadcast({ type: 'RUN_ERROR', runId, conversationId: conversation.id, error: errorMessage });
@@ -432,6 +492,8 @@ async function handlePanelMessage(
 
     case 'START_NEW_WEB_CHAT': {
       abortCurrentRun();
+      await setActiveConversationId(null);
+      broadcast({ type: 'ACTIVE_CONVERSATION_UPDATED', conversationId: null });
       const settings = await getSettings();
       await startNewGeminiWebChat(settings.geminiWebUrl);
       break;
@@ -802,9 +864,19 @@ async function handlePanelMessage(
       break;
     }
 
+    case 'SET_ACTIVE_CONVERSATION': {
+      await setActiveConversationId(msg.conversationId);
+      broadcast({ type: 'ACTIVE_CONVERSATION_UPDATED', conversationId: msg.conversationId });
+      break;
+    }
+
     case 'DELETE_CONVERSATION': {
+      const prevActive = await getStoredActiveConversationId();
       const conversations = await deleteConversation(msg.conversationId);
       broadcast({ type: 'CONVERSATIONS_UPDATED', conversations });
+      if (prevActive === msg.conversationId) {
+        broadcast({ type: 'ACTIVE_CONVERSATION_UPDATED', conversationId: null });
+      }
       break;
     }
 
@@ -926,6 +998,7 @@ async function runInlineSelectionPrompt(opts: {
       }
     );
     const lastModel = [...finalConv.uiMessages].reverse().find((m) => m.role === 'model');
+    void syncGeminiWebChatTitleIfNeeded(finalConv, settings);
     const finalText = lastModel?.text || accumulated;
     if (lastModel?.error && !finalText) {
       sendUpdate('error', '', lastModel.error);

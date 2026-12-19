@@ -154,7 +154,15 @@ export async function runAgentTurn(
         conversation.webThreadUrl = response.webThreadUrl;
       }
       if (response.webChatMetadata) {
-        conversation.webChatMetadata = response.webChatMetadata;
+        const sameCid =
+          Boolean(conversation.webChatMetadata?.cid) &&
+          conversation.webChatMetadata?.cid === response.webChatMetadata.cid;
+        conversation.webChatMetadata = {
+          ...response.webChatMetadata,
+          syncedWebTitle:
+            response.webChatMetadata.syncedWebTitle ??
+            (sameCid ? conversation.webChatMetadata?.syncedWebTitle : undefined),
+        };
       }
       if (response.generatedImages && response.generatedImages.length > 0) {
         modelMsg.generatedImages = [

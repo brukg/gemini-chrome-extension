@@ -54,6 +54,9 @@ export function SettingsPanel({
   const [webUrlDraft, setWebUrlDraft] = useState(
     settings.geminiWebUrl || 'https://gemini.google.com/app'
   );
+  const [titlePrefixDraft, setTitlePrefixDraft] = useState(
+    settings.webChatTitlePrefix ?? '[Panel]'
+  );
   const [showKey, setShowKey] = useState(false);
   const [customModelId, setCustomModelId] = useState('');
   const [blockedDomainDraft, setBlockedDomainDraft] = useState('');
@@ -71,6 +74,10 @@ export function SettingsPanel({
   useEffect(() => {
     setWebUrlDraft(settings.geminiWebUrl || 'https://gemini.google.com/app');
   }, [settings.geminiWebUrl]);
+
+  useEffect(() => {
+    setTitlePrefixDraft(settings.webChatTitlePrefix ?? '[Panel]');
+  }, [settings.webChatTitlePrefix]);
 
   const handleSaveApiConfig = () => {
     onUpdateSettings({
@@ -251,6 +258,28 @@ export function SettingsPanel({
                 }
                 className="w-full px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-[11px]"
               />
+            </div>
+
+            <div>
+              <label className="block text-[10px] text-slate-400 mb-1">
+                Gemini Chat Title Prefix
+              </label>
+              <input
+                data-testid="web-title-prefix-input"
+                type="text"
+                value={titlePrefixDraft}
+                placeholder="[Panel] (leave blank to disable)"
+                onChange={(e) => setTitlePrefixDraft(e.target.value)}
+                onBlur={() =>
+                  onUpdateSettings({
+                    webChatTitlePrefix: titlePrefixDraft.trim(),
+                  })
+                }
+                className="w-full px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-[11px]"
+              />
+              <p className="text-[10px] text-slate-400 mt-1">
+                Prefixes new Side Panel chats on gemini.google.com so they stand out from regular chats. Leave blank to disable.
+              </p>
             </div>
           </div>
         )}

@@ -2,6 +2,7 @@ import { DEFAULT_GEMINI_WEB_URL } from '../shared/storage';
 import type { WebChatMetadata, WebModelOption } from '../shared/types';
 
 export const GEMINI_MODEL_HEADER_KEY = 'x-goog-ext-525001261-jspb';
+export const GEMINI_RENAME_CHAT_RPC_ID = 'MUAZcd';
 export const DEFAULT_GEMINI_PUSH_ID = 'feeds/mcudyrk2a4khkz';
 export const DEFAULT_GEMINI_LANGUAGE = 'en';
 
@@ -823,4 +824,92 @@ export function parseCandidateData(candidateData: unknown[]): ParsedCandidate {
 export function extractStreamErrorCode(part: unknown[]): number | null {
   const code = getNestedValue(part, [5, 2, 0, 1, 0]);
   return typeof code === 'number' ? code : null;
+}
+
+export function normalizeGeminiCid(cid: string): string {
+  const clean = cid.trim();
+  if (!clean) return '';
+  return clean.startsWith('c_') ? clean : `c_${clean}`;
+}
+
+export function formatPrefixedWebChatTitle(
+  rawTitle: string,
+  prefix: string,
+  maxLength = 80
+): string | null {
+  const cleanPrefix = prefix.trim();
+  if (!cleanPrefix) return null;
+
+  const normalized = rawTitle.replace(/\s+/g, ' ').trim() || 'New Chat';
+  const combined = normalized.toLowerCase().startsWith(cleanPrefix.toLowerCase())
+    ? normalized
+    : `${cleanPrefix} ${normalized}`;
+
+  return combined.slice(0, maxLength).trim();
+}
+
+export function buildRenameChatRequest(opts: {
+  endpoints: GeminiEndpoints;
+  cid: string;
+  title: string;
+  accessToken: string;
+  buildLabel?: string;
+  sessionId?: string;
+  language: string;
+  reqId: number;
+  clientSessionUuid: string;
+  authHeader?: string;
+}): { url: string; headers: Record<string, string>; body: URLSearchParams } {
+  const normalizedCid = normalizeGeminiCid(opts.cid);
+  const cleanTitle = opts.title.trim();
+
+  return buildBatchExecuteRequest({
+    endpoints: opts.endpoints,
+    rpcId: GEMINI_RENAME_CHAT_RPC_ID,
+    payload: JSON.stringify([null, [['title']], [normalizedCid, cleanTitle]]),
+    accessToken: opts.accessToken,
+    buildLabel: opts.buildLabel,
+    sessionId: opts.sessionId,
+    language: opts.language,
+    reqId: opts.reqId,
+    clientSessionUuid: opts.clientSessionUuid,
+    authHeader: opts.authHeader,
+  });
+}
+
+export function parseRenameChatResponse(rawText: string): {
+  ok: boolean;
+  conversationId?: string;
+  title?: string;
+} {
+  const frames = extractJsonFrames(rawText);
+  for (const frame of frames) {
+    if (
+      Array.isArray(frame) &&
+      frame[0] === 'wrb.fr' &&
+      frame[1] === GEMINI_RENAME_CHAT_RPC_ID &&
+      typeof frame[2] === 'string'
+    ) {
+      try {
+        const parsed = JSON.parse(frame[2]) as unknown;
+        if (
+          Array.isArray(parsed) &&
+          Array.isArray(parsed[1]) &&
+          typeof parsed[1][0] === 'string' &&
+          parsed[1][0] &&
+          typeof parsed[1][1] === 'string' &&
+          parsed[1][1]
+        ) {
+          return {
+            ok: true,
+            conversationId: parsed[1][0],
+            title: parsed[1][1],
+          };
+        }
+      } catch {
+        // Ignore malformed frame payload
+      }
+    }
+  }
+  return { ok: false };
 }

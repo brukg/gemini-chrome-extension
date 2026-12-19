@@ -854,6 +854,89 @@ async function handlePanelMessage(
   }
 }
 
+async function runInlineSelectionPrompt(opts: {
+  tabId?: number;
+  runId: string;
+  prompt: string;
+  title: string;
+}): Promise<void> {
+  const sendUpdate = (
+    status: 'streaming' | 'done' | 'error',
+    text: string,
+    error?: string
+  ) => {
+    if (typeof opts.tabId !== 'number') return;
+    void chrome.tabs
+      .sendMessage(opts.tabId, {
+        type: 'SELECTION_INLINE_UPDATE',
+        runId: opts.runId,
+        status,
+        text,
+        error,
+      })
+      .catch(() => {});
+  };
+
+  try {
+    const settings = await getSettings();
+    const conversation: Conversation = {
+      id: createId('conv'),
+      title: opts.prompt.replace(/\s+/g, ' ').trim().slice(0, 60) || opts.title || 'Selection',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      mode: 'ask',
+      model: settings.model,
+      uiMessages: [],
+      apiContents: [],
+    };
+    const streamProvider = createStreamProvider(settings, conversation.id, {
+      getWebThreadUrl: () => conversation.webThreadUrl,
+      getWebChatMetadata: () => conversation.webChatMetadata,
+      webModel: settings.webModel,
+    });
+    let accumulated = '';
+    const finalConv = await runAgentTurn(
+      {
+        streamGenerate: streamProvider,
+        executeTool: async () => ({
+          ok: false,
+          risk: 'read',
+          error: 'Tools are disabled in inline selection mode.',
+        }),
+        setOverlay: async () => {},
+        saveConversation: async (conv) => {
+          const list = await saveConversation(conv);
+          broadcast({ type: 'CONVERSATIONS_UPDATED', conversations: list });
+        },
+        onTextDelta: (delta) => {
+          accumulated += delta;
+          sendUpdate('streaming', accumulated);
+        },
+      },
+      {
+        conversation,
+        userText: opts.prompt,
+        attachments: [],
+        mode: 'ask',
+        model: settings.model,
+        settings,
+        activeTab: null,
+        attachedTabs: [],
+        signal: new AbortController().signal,
+      }
+    );
+    const lastModel = [...finalConv.uiMessages].reverse().find((m) => m.role === 'model');
+    const finalText = lastModel?.text || accumulated;
+    if (lastModel?.error && !finalText) {
+      sendUpdate('error', '', lastModel.error);
+    } else {
+      sendUpdate('done', finalText || 'No response received.');
+    }
+  } catch (err) {
+    sendUpdate('error', '', err instanceof Error ? err.message : String(err));
+  }
+}
+
 function setupLifecycleListeners(): void {
   installCdpListeners();
   void ensureGeminiDnrRules();
@@ -965,24 +1048,18 @@ function setupLifecycleListeners(): void {
       const action = String(message.action || 'ask');
       const text = String(message.text || '').trim();
       const title = String(message.title || '');
+      const customQuestion = String(message.customQuestion || '').trim();
       if (!text) {
         sendResponse({ ok: false, delivered: false, queued: false });
         return false;
       }
       void (async () => {
-        let openedPanel = false;
-        const winId = sender.tab?.windowId;
-        if (winId && chrome.sidePanel?.open) {
-          try {
-            await chrome.sidePanel.open({ windowId: winId });
-            openedPanel = true;
-          } catch {
-            openedPanel = false;
-          }
-        }
         let prompt = `Regarding this text from "${title}":\n\n> ${text}\n\n`;
         let autoSend = false;
-        if (action === 'explain') {
+        if (action === 'ask' && customQuestion) {
+          prompt = `${customQuestion}\n\n> ${text}`;
+          autoSend = true;
+        } else if (action === 'explain') {
           prompt = `Explain this clearly:\n\n> ${text}`;
           autoSend = true;
         } else if (action === 'summarize') {
@@ -995,19 +1072,39 @@ function setupLifecycleListeners(): void {
           prompt = `Rewrite this to be clearer, sharper, and more polished:\n\n> ${text}`;
           autoSend = true;
         }
-        await setQueuedAction({
-          id: createId('queue'),
-          prompt,
-          autoSend,
-          mode: 'ask',
-          createdAt: Date.now(),
-        });
-        const delivered = connectedPorts.size > 0 || openedPanel;
-        if (!delivered) {
-          await chrome.action?.setBadgeText?.({ text: '1' }).catch(() => {});
-          await chrome.action?.setBadgeBackgroundColor?.({ color: '#2563eb' }).catch(() => {});
+
+        if (connectedPorts.size > 0) {
+          await setQueuedAction({
+            id: createId('queue'),
+            prompt,
+            autoSend,
+            mode: 'ask',
+            createdAt: Date.now(),
+          });
+          sendResponse({ ok: true, delivered: true, queued: true });
+          return;
         }
-        sendResponse({ ok: true, delivered, queued: true });
+
+        if (action === 'ask' && !customQuestion) {
+          await setQueuedAction({
+            id: createId('queue'),
+            prompt,
+            autoSend: false,
+            mode: 'ask',
+            createdAt: Date.now(),
+          });
+          sendResponse({ ok: true, delivered: false, queued: true, inlineAsk: true });
+          return;
+        }
+
+        const inlineRunId = createId('inline');
+        sendResponse({ ok: true, delivered: true, inlineRunId });
+        void runInlineSelectionPrompt({
+          tabId: sender.tab?.id,
+          runId: inlineRunId,
+          prompt,
+          title,
+        });
       })();
       return true;
     } else if (message.type === 'RECORDING_STEPS_UPDATED') {

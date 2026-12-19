@@ -15,7 +15,11 @@ import { getCapturedConsoleLogs, installConsoleCapture } from './console-capture
 import { captureDomSnapshot, extractPageText } from './dom-snapshot';
 import { setAgentActiveOverlay, setSetOfMarkBadges, startRegionSelection } from './overlay';
 import { startWorkflowRecording, stopWorkflowRecording } from './recorder';
-import { installSelectionToolbar, setSelectionToolbarEnabled } from './selection-toolbar';
+import {
+  installSelectionToolbar,
+  setSelectionToolbarEnabled,
+  updateSelectionInlineResult,
+} from './selection-toolbar';
 import { extractYouTubeTranscript, seekYouTubeVideo } from './youtube-extractor';
 
 declare global {
@@ -133,6 +137,9 @@ async function handleContentRequest(req: ContentRequest): Promise<ContentRespons
       case 'SET_SELECTION_TOOLBAR':
         setSelectionToolbarEnabled(req.enabled);
         return { ok: true, data: { enabled: req.enabled } };
+      case 'SELECTION_INLINE_UPDATE':
+        updateSelectionInlineResult(req);
+        return { ok: true, data: { updated: true } };
       default:
         return { ok: false, error: `Unknown content request type` };
     }

@@ -196,7 +196,17 @@ function startMockServer() {
       let replyText = `Echo (${currentModel} | ${cid}): ${prompt.slice(0, 60)}`;
       let thoughtText = '';
 
-      if (prompt.includes('Summarize the revenue')) {
+      if (prompt.includes('Explain this clearly:')) {
+        replyText = 'Selection Explain OK ($4.2M)';
+      } else if (prompt.includes('Summarize this concisely:')) {
+        replyText = 'Selection Summarize OK ($4.2M)';
+      } else if (prompt.includes('Translate this into clear natural English')) {
+        replyText = 'Selection Translate OK ($4.2M)';
+      } else if (prompt.includes('Rewrite this to be clearer, sharper')) {
+        replyText = 'Selection Rewrite OK ($4.2M)';
+      } else if (prompt.includes('What is the uptime?')) {
+        replyText = 'Selection Ask OK (99.95% uptime)';
+      } else if (prompt.includes('Summarize the revenue')) {
         thoughtText = 'Checking active page revenue figures...';
         replyText = `[${currentModel} | ${cid}] Quarterly revenue reached **\$4.2M** with **99.95%** uptime.`;
       } else if (prompt.includes('Follow-up in canvas chat')) {
@@ -565,7 +575,7 @@ async function run() {
       await sidepanelPage.click(`button[aria-label^="Disable "]`);
     }
 
-    // All 5 Floating Selection Toolbar buttons on /fixture
+    // All 5 Floating Selection Toolbar buttons on /fixture with REAL mouse clicks (Open-panel mode)
     await fixturePage.bringToFront();
     const selectFixtureText = async () => {
       await fixturePage.evaluate(() => {
@@ -588,32 +598,52 @@ async function run() {
       );
     };
 
-    // Click 'ask' -> populates Side Panel composer
+    const realClickToolbarAction = async (action) => {
+      const coords = await fixturePage.evaluate((act) => {
+        const host = document.getElementById('gemini-chrome-overlay-root');
+        const btn = host?.shadowRoot?.querySelector(`button[data-action="${act}"]`);
+        if (!btn) return null;
+        const r = btn.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height };
+      }, action);
+      assert.ok(coords && coords.w > 0 && coords.h > 0, `Toolbar button "${action}" must have visible rect`);
+      await fixturePage.mouse.click(coords.x, coords.y);
+    };
+
+    // Click 'ask' -> populates Side Panel composer strictly
     await selectFixtureText();
-    await fixturePage.evaluate(() => {
-      const host = document.getElementById('gemini-chrome-overlay-root');
-      host?.shadowRoot?.querySelector('button[data-action="ask"]')?.click();
-    });
+    await realClickToolbarAction('ask');
     await sidepanelPage.waitForFunction(
       () => {
         const ta = document.querySelector('textarea');
-        return ta && ta.value.includes('Quarterly revenue reached $4.2M');
+        return (
+          ta &&
+          ta.value.includes('Regarding this text') &&
+          ta.value.includes('Quarterly revenue reached $4.2M')
+        );
       },
       null,
       { timeout: 10000 }
     );
 
-    // Click Explain, Summarize, Translate, Rewrite -> each auto-sends to Gemini Web mock and completes
-    for (const action of ['explain', 'summarize', 'translate', 'rewrite']) {
+    // Click Explain, Summarize, Translate, Rewrite -> verify exact prompt AND exact mock Gemini reply for EACH
+    const expectedActions = [
+      ['explain', 'Explain this clearly:', 'Selection Explain OK ($4.2M)'],
+      ['summarize', 'Summarize this concisely:', 'Selection Summarize OK ($4.2M)'],
+      ['translate', 'Translate this into clear natural English', 'Selection Translate OK ($4.2M)'],
+      ['rewrite', 'Rewrite this to be clearer, sharper, and more polished:', 'Selection Rewrite OK ($4.2M)'],
+    ];
+    for (const [action, expectedPrompt, expectedReply] of expectedActions) {
+      await sidepanelPage.click('button[aria-label="New Chat"]');
+      await fixturePage.bringToFront();
       await selectFixtureText();
-      await fixturePage.evaluate((act) => {
-        const host = document.getElementById('gemini-chrome-overlay-root');
-        host?.shadowRoot?.querySelector(`button[data-action="${act}"]`)?.click();
-      }, action);
-      await sidepanelPage.waitForSelector('[data-testid="send-btn"]', { timeout: 15000 });
+      await realClickToolbarAction(action);
       await sidepanelPage.waitForFunction(
-        () => !document.querySelector('[data-testid="stop-run-btn"]'),
-        null,
+        ([phrase, reply]) => {
+          const text = document.body.innerText;
+          return text.includes(phrase) && text.includes(reply) && !document.querySelector('[data-testid="stop-run-btn"]');
+        },
+        [expectedPrompt, expectedReply],
         { timeout: 15000 }
       );
     }
@@ -630,6 +660,60 @@ async function run() {
     await sidepanelPage.click('button:has-text("New")');
     await sidepanelPage.waitForSelector('button:has-text("Create Schedule")', { timeout: 5000 });
 
+    assert.deepEqual(panelErrors, [], `Unexpected sidepanel errors: ${panelErrors.join('; ')}`);
+
+    // Test Closed-Panel mode: close Side Panel so connectedPorts.size === 0
+    await sidepanelPage.close();
+    await fixturePage.bringToFront();
+    await fixturePage.waitForTimeout(500);
+
+    // Closed-panel Explain -> opens on-page floating answer card and streams Gemini response
+    await selectFixtureText();
+    await realClickToolbarAction('explain');
+    await fixturePage.waitForFunction(
+      () => {
+        const host = document.getElementById('gemini-chrome-overlay-root');
+        const body = host?.shadowRoot?.querySelector('[data-testid="gemini-selection-result-body"]');
+        return body && body.textContent && body.textContent.includes('Selection Explain OK ($4.2M)');
+      },
+      null,
+      { timeout: 15000 }
+    );
+
+    // Closed-panel Ask -> opens inline Ask box, user types question, sends, gets streamed on-page answer
+    await selectFixtureText();
+    await realClickToolbarAction('ask');
+    await fixturePage.waitForFunction(
+      () => {
+        const host = document.getElementById('gemini-chrome-overlay-root');
+        const box = host?.shadowRoot?.querySelector('[data-testid="gemini-selection-ask-box"]');
+        return box && getComputedStyle(box).display !== 'none';
+      },
+      null,
+      { timeout: 5000 }
+    );
+    await fixturePage.evaluate(() => {
+      const host = document.getElementById('gemini-chrome-overlay-root');
+      const input = host?.shadowRoot?.querySelector('[data-testid="gemini-selection-ask-input"]');
+      input.value = 'What is the uptime?';
+    });
+    const askSendCoords = await fixturePage.evaluate(() => {
+      const host = document.getElementById('gemini-chrome-overlay-root');
+      const btn = host?.shadowRoot?.querySelector('[data-testid="gemini-selection-ask-send"]');
+      const r = btn.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    });
+    await fixturePage.mouse.click(askSendCoords.x, askSendCoords.y);
+    await fixturePage.waitForFunction(
+      () => {
+        const host = document.getElementById('gemini-chrome-overlay-root');
+        const body = host?.shadowRoot?.querySelector('[data-testid="gemini-selection-result-body"]');
+        return body && body.textContent && body.textContent.includes('Selection Ask OK (99.95% uptime)');
+      },
+      null,
+      { timeout: 15000 }
+    );
+
     // 8. Options page + ?requestMic=1 permission banner render cleanly
     const optionsPage = await context.newPage();
     const optionsErrors = [];
@@ -641,11 +725,10 @@ async function run() {
     await optionsPage.waitForSelector('[data-testid="mic-permission-banner"]', { timeout: 5000 });
     await optionsPage.waitForSelector('[data-testid="grant-mic-btn"]', { timeout: 5000 });
 
-    assert.deepEqual(panelErrors, [], `Unexpected sidepanel errors: ${panelErrors.join('; ')}`);
     assert.deepEqual(optionsErrors, [], `Unexpected options errors: ${optionsErrors.join('; ')}`);
 
     console.log(
-      'E2E PASS: Model Switcher (Fast -> Thinking), + Menu (Files, Page Context, Canvas, Console, Annotated), All 5 Floating Selection Toolbar Actions, Mic Notice, Options Mic Banner, Workflows/Schedules, Ask & Agent Approvals, and API Key mode verified!'
+      'E2E PASS: Model Switcher (Fast -> Thinking), + Menu (Files, Page Context, Canvas, Console, Annotated), All 5 Floating Selection Toolbar Actions (Real Mouse Clicks, Open-Panel + Closed-Panel Inline Card & Ask Box), Mic Notice, Options Mic Banner, Workflows/Schedules, Ask & Agent Approvals, and API Key mode verified!'
     );
   } finally {
     if (context) await context.close().catch(() => {});

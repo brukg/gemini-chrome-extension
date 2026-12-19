@@ -3,6 +3,7 @@ import { OVERLAY_ROOT_ID } from '../../src/content/dom-snapshot';
 import {
   installSelectionToolbar,
   resetSelectionToolbarForTest,
+  updateSelectionInlineResult,
   type SelectionToolbarAction,
 } from '../../src/content/selection-toolbar';
 
@@ -125,5 +126,109 @@ describe('floating selection toolbar (all 5 buttons)', () => {
     ) as HTMLElement | null;
     expect(toast?.style.display).toBe('inline-flex');
     expect(toast?.textContent).toContain('refresh this tab');
+  });
+
+  it('opens inline Ask box when Side Panel is closed and sends customQuestion', async () => {
+    sendMessageMock
+      .mockResolvedValueOnce({ ok: true, delivered: false, queued: true, inlineAsk: true })
+      .mockResolvedValueOnce({ ok: true, delivered: true, inlineRunId: 'inline_ask_1' });
+
+    document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    vi.advanceTimersByTime(30);
+
+    const host = document.getElementById(OVERLAY_ROOT_ID);
+    const askBtn = host?.shadowRoot?.querySelector('button[data-action="ask"]') as HTMLButtonElement;
+    askBtn.click();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const box = host?.shadowRoot?.querySelector(
+      '[data-testid="gemini-selection-ask-box"]'
+    ) as HTMLElement | null;
+    expect(box?.style.display).toBe('flex');
+
+    const input = host?.shadowRoot?.querySelector(
+      '[data-testid="gemini-selection-ask-input"]'
+    ) as HTMLInputElement;
+    input.value = 'What is the uptime?';
+    const sendBtn = host?.shadowRoot?.querySelector(
+      '[data-testid="gemini-selection-ask-send"]'
+    ) as HTMLButtonElement;
+    sendBtn.click();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(sendMessageMock).toHaveBeenLastCalledWith({
+      type: 'SELECTION_TOOLBAR_ACTION',
+      action: 'ask',
+      text: selectedText,
+      customQuestion: 'What is the uptime?',
+      url: location.href,
+      title: document.title,
+    });
+    expect(box?.style.display).toBe('none');
+    const card = host?.shadowRoot?.querySelector(
+      '[data-testid="gemini-selection-result"]'
+    ) as HTMLElement | null;
+    expect(card?.style.display).toBe('flex');
+  });
+
+  it('streams inline answer card updates, copies text, and closes cleanly', async () => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: vi.fn().mockResolvedValue(undefined) },
+    });
+    sendMessageMock.mockResolvedValueOnce({
+      ok: true,
+      delivered: true,
+      inlineRunId: 'inline_42',
+    });
+
+    document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    vi.advanceTimersByTime(30);
+
+    const host = document.getElementById(OVERLAY_ROOT_ID);
+    const explainBtn = host?.shadowRoot?.querySelector(
+      'button[data-action="explain"]'
+    ) as HTMLButtonElement;
+    explainBtn.click();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const card = host?.shadowRoot?.querySelector(
+      '[data-testid="gemini-selection-result"]'
+    ) as HTMLElement;
+    const body = host?.shadowRoot?.querySelector(
+      '[data-testid="gemini-selection-result-body"]'
+    ) as HTMLElement;
+    expect(card.style.display).toBe('flex');
+    expect(body.textContent).toBe('Thinking...');
+
+    updateSelectionInlineResult({
+      runId: 'inline_42',
+      status: 'streaming',
+      text: 'Revenue grew to ',
+    });
+    expect(body.textContent).toBe('Revenue grew to ');
+
+    updateSelectionInlineResult({
+      runId: 'inline_42',
+      status: 'done',
+      text: 'Revenue grew to $4.2M.',
+    });
+    expect(body.textContent).toBe('Revenue grew to $4.2M.');
+
+    const copyBtn = host?.shadowRoot?.querySelector(
+      '[data-testid="gemini-selection-copy"]'
+    ) as HTMLButtonElement;
+    copyBtn.click();
+    await Promise.resolve();
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith('Revenue grew to $4.2M.');
+
+    const closeBtn = host?.shadowRoot?.querySelector(
+      '[data-testid="gemini-selection-close"]'
+    ) as HTMLButtonElement;
+    closeBtn.click();
+    expect(card.style.display).toBe('none');
   });
 });

@@ -448,7 +448,14 @@ export type ContentRequest =
   | { type: 'GET_CONSOLE_LOGS' }
   | { type: 'GET_YOUTUBE_TRANSCRIPT' }
   | { type: 'SEEK_YOUTUBE'; seconds: number }
-  | { type: 'SET_SELECTION_TOOLBAR'; enabled: boolean };
+  | { type: 'SET_SELECTION_TOOLBAR'; enabled: boolean }
+  | {
+      type: 'SELECTION_INLINE_UPDATE';
+      runId: string;
+      status: 'streaming' | 'done' | 'error';
+      text: string;
+      error?: string;
+    };
 
 export interface ContentResponse<T = Record<string, unknown>> {
   ok: boolean;

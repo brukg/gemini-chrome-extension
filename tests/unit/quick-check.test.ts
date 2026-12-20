@@ -186,4 +186,97 @@ describe('quick-check content adapters', () => {
     setQuickCheckConfig({ enabled: false, universalEnabled: false });
     expect(document.querySelectorAll('[data-gemini-qc-btn="x"]').length).toBe(0);
   });
+
+  it('supports X unlike/unretweet action bars and falls back to caret header when role=group is missing', () => {
+    document.documentElement.setAttribute('data-gemini-test-platform', 'x');
+    document.body.innerHTML = `
+      <article data-testid="tweet" id="t-liked">
+        <div data-testid="tweetText">Already liked and reposted tweet</div>
+        <div role="group">
+          <button data-testid="unretweet">Undo repost</button>
+          <button data-testid="unlike">Unlike</button>
+        </div>
+      </article>
+      <article data-testid="tweet" id="t-caret">
+        <div class="header-row"><button data-testid="caret">More</button></div>
+        <div data-testid="tweetText">Compact tweet without group bar</div>
+      </article>
+    `;
+
+    installQuickCheck();
+    expect(document.querySelectorAll('#t-liked [data-gemini-qc-btn="x"]').length).toBe(1);
+    expect(document.querySelectorAll('#t-caret [data-gemini-qc-btn="x"]').length).toBe(1);
+  });
+
+  it('detects modern obfuscated LinkedIn posts using semantic aria-label action buttons', async () => {
+    document.documentElement.setAttribute('data-gemini-test-platform', 'linkedin');
+    document.body.innerHTML = `
+      <div role="listitem" class="x1a2b3">
+        <div class="y4c5d6">
+          New engineering post discussing distributed consensus and tail latency improvements across global regions.
+        </div>
+        <div class="z7e8f9">
+          <button aria-label="React Like">Like</button>
+          <button aria-label="Comment">Comment</button>
+          <button aria-label="Repost">Repost</button>
+        </div>
+      </div>
+    `;
+
+    installQuickCheck();
+    const btn = document.querySelector('[data-gemini-qc-btn="linkedin"]') as HTMLButtonElement;
+    expect(btn).toBeTruthy();
+
+    btn.click();
+    const shadow = getShadowRoot();
+    (shadow.querySelector('[data-testid="qc-action-explain"]') as HTMLButtonElement).click();
+    await Promise.resolve();
+
+    expect(sendMessageMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'QUICK_CHECK_ACTION',
+        action: 'explain',
+        target: expect.objectContaining({
+          platform: 'linkedin',
+          text: expect.stringContaining('distributed consensus'),
+        }),
+      })
+    );
+  });
+
+  it('removes stale pre-existing buttons on installQuickCheck and throttles scans without starving', async () => {
+    vi.useFakeTimers();
+    try {
+      document.documentElement.setAttribute('data-gemini-test-platform', 'x');
+      document.body.innerHTML = `
+        <article data-testid="tweet">
+          <div data-testid="tweetText">First tweet</div>
+          <div role="group">
+            <button data-testid="reply">Reply</button>
+            <button data-gemini-qc-btn="x" id="stale-btn">Old</button>
+          </div>
+        </article>
+      `;
+
+      installQuickCheck();
+      expect(document.getElementById('stale-btn')).toBeNull();
+      expect(document.querySelectorAll('[data-gemini-qc-btn="x"]').length).toBe(1);
+
+      // Inject a new tweet and fire repeated mutations faster than 250ms
+      const next = document.createElement('article');
+      next.setAttribute('data-testid', 'tweet');
+      next.innerHTML = `<div data-testid="tweetText">Second tweet</div><div role="group"><button data-testid="like">Like</button></div>`;
+      document.body.appendChild(next);
+
+      for (let i = 0; i < 4; i++) {
+        const noise = document.createElement('span');
+        document.body.appendChild(noise);
+        await vi.advanceTimersByTimeAsync(100);
+      }
+
+      expect(document.querySelectorAll('[data-gemini-qc-btn="x"]').length).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

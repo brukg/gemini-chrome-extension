@@ -16,6 +16,7 @@ let universalEnabled = true;
 let installed = false;
 let observer: MutationObserver | null = null;
 let scanTimer: ReturnType<typeof setTimeout> | null = null;
+let periodicScanTimer: ReturnType<typeof setInterval> | null = null;
 let hoverRafId: number | null = null;
 let popoverEl: HTMLElement | null = null;
 let pillEl: HTMLElement | null = null;
@@ -408,26 +409,33 @@ function createInlineTriggerButton(
   btn.style.cssText = [
     'display:inline-flex',
     'align-items:center',
+    'justify-content:center',
     'gap:4px',
-    'background:transparent',
-    'border:1px solid rgba(99,102,241,0.35)',
+    'flex-shrink:0',
+    'min-height:24px',
+    'background:rgba(99,102,241,0.15)',
+    'border:1px solid rgba(129,140,248,0.55)',
     'border-radius:9999px',
-    'padding:2px 8px',
+    'padding:2px 9px',
     'margin-left:6px',
+    'font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif',
     'font-size:11.5px',
     'font-weight:600',
     'line-height:1.4',
-    'color:#6366f1',
+    'color:#818cf8',
     'cursor:pointer',
     'vertical-align:middle',
     'white-space:nowrap',
+    'z-index:1',
   ].join(';');
 
   btn.addEventListener('pointerenter', () => {
-    btn.style.background = 'rgba(99,102,241,0.12)';
+    btn.style.background = 'rgba(99,102,241,0.28)';
+    btn.style.color = '#6366f1';
   });
   btn.addEventListener('pointerleave', () => {
-    btn.style.background = 'transparent';
+    btn.style.background = 'rgba(99,102,241,0.15)';
+    btn.style.color = '#818cf8';
   });
   btn.addEventListener('mousedown', (e) => {
     e.stopPropagation();
@@ -492,15 +500,20 @@ function extractXTweet(article: Element): QuickCheckTarget | null {
 function scanX(): void {
   const articles = document.querySelectorAll('article[data-testid="tweet"]');
   for (const article of articles) {
+    if (article.querySelector(`[${QC_BTN_ATTR}="x"]`)) continue;
     const groups = Array.from(article.querySelectorAll('div[role="group"]'));
     const actionBar =
       groups.find(
         (g) =>
-          g.querySelector('[data-testid="reply"], [data-testid="retweet"], [data-testid="like"]') !== null
-      ) || groups[groups.length - 1];
+          g.querySelector(
+            '[data-testid="reply"], [data-testid="retweet"], [data-testid="unretweet"], [data-testid="like"], [data-testid="unlike"], [data-testid="bookmark"], [data-testid="removeBookmark"]'
+          ) !== null
+      ) ||
+      groups[groups.length - 1] ||
+      article.querySelector('[data-testid="caret"]')?.parentElement;
     if (!actionBar || actionBar.querySelector(`[${QC_BTN_ATTR}="x"]`)) continue;
 
-    const btn = createInlineTriggerButton('x', '✦', (buttonEl) => {
+    const btn = createInlineTriggerButton('x', '✦ Check', (buttonEl) => {
       const target = extractXTweet(article);
       if (!target) {
         showInlineToast('No readable text found in this post.');
@@ -567,6 +580,60 @@ function scanLinkedIn(): void {
 
     const btn = createInlineTriggerButton('linkedin', '✦ Check', (buttonEl) => {
       const target = extractLinkedInPost(card);
+      if (!target) {
+        showInlineToast('No readable text found in this post.');
+        return;
+      }
+      openPopoverForTarget(target, buttonEl);
+    });
+    actionBar.appendChild(btn);
+  }
+
+  // Semantic fallback for modern obfuscated LinkedIn feeds without .feed-shared-* classes
+  const actionLabelRe = /^(react\s+)?like\b|^comment\b|^repost\b|^send\b/i;
+  const seedLabelRe = /^(react\s+)?like\b|^comment\b/i;
+  const seedButtons = document.querySelectorAll('button[aria-label]');
+  for (const seed of seedButtons) {
+    const label = (seed.getAttribute('aria-label') || '').trim();
+    if (!seedLabelRe.test(label)) continue;
+
+    let actionBar: HTMLElement | null = null;
+    let cur: HTMLElement | null = seed.parentElement;
+    for (let depth = 0; depth < 3 && cur; depth++, cur = cur.parentElement) {
+      const buttons = Array.from(cur.querySelectorAll('button'));
+      if (buttons.length > 8) break;
+      const matchingActions = new Set<string>();
+      for (const b of buttons) {
+        const bLabel = (b.getAttribute('aria-label') || '').trim();
+        const match = bLabel.match(actionLabelRe);
+        if (match) {
+          matchingActions.add(match[0].toLowerCase().replace(/^react\s+/, ''));
+        }
+      }
+      if (matchingActions.size >= 2) {
+        actionBar = cur;
+        break;
+      }
+    }
+
+    if (!actionBar || actionBar.querySelector(`[${QC_BTN_ATTR}="linkedin"]`)) continue;
+
+    let card: Element | null = actionBar.closest(
+      '[data-view-name="feed-full-update"], [role="listitem"], [data-urn], .feed-shared-update-v2, article'
+    );
+    if (!card) {
+      let walker: Element | null = actionBar.parentElement;
+      for (let depth = 0; depth < 6 && walker; depth++, walker = walker.parentElement) {
+        if (cleanText(walker.textContent, 500).length >= 40) {
+          card = walker;
+          break;
+        }
+      }
+    }
+    if (!card || card.querySelector(`[${QC_BTN_ATTR}="linkedin"]`)) continue;
+
+    const btn = createInlineTriggerButton('linkedin', '✦ Check', (buttonEl) => {
+      const target = extractLinkedInPost(card!);
       if (!target) {
         showInlineToast('No readable text found in this post.');
         return;
@@ -716,8 +783,13 @@ function removeInjectedButtons(): void {
   hideUniversalPill();
 }
 
+function isOwnOverlayNode(node: Node): boolean {
+  if (!(node instanceof Element)) return false;
+  return node.id === OVERLAY_ROOT_ID || node.hasAttribute(QC_BTN_ATTR);
+}
+
 function scheduleScan(): void {
-  if (scanTimer) clearTimeout(scanTimer);
+  if (scanTimer) return;
   scanTimer = setTimeout(() => {
     scanTimer = null;
     scanQuickCheckTargets();
@@ -725,13 +797,30 @@ function scheduleScan(): void {
 }
 
 function ensureObserver(): void {
-  if (observer || !document.body) return;
   const platform = detectPlatform();
   if (!platform) return;
-  observer = new MutationObserver(() => {
-    if (quickCheckEnabled) scheduleScan();
-  });
-  observer.observe(document.body, { childList: true, subtree: true });
+
+  if (!observer && document.body) {
+    observer = new MutationObserver((mutations) => {
+      if (!quickCheckEnabled) return;
+      const hasExternalChange = mutations.some((m) => {
+        const touched = [...Array.from(m.addedNodes), ...Array.from(m.removedNodes)];
+        return touched.length === 0 || touched.some((n) => !isOwnOverlayNode(n));
+      });
+      if (hasExternalChange) {
+        scheduleScan();
+      }
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+  }
+
+  if (!periodicScanTimer) {
+    periodicScanTimer = setInterval(() => {
+      if (quickCheckEnabled && document.visibilityState !== 'hidden') {
+        scanQuickCheckTargets();
+      }
+    }, 1500);
+  }
 }
 
 function extractArticleBlock(block: Element): QuickCheckTarget | null {
@@ -807,7 +896,8 @@ function showUniversalPillForBlock(block: Element): void {
 }
 
 function handlePointerMove(e: Event): void {
-  if (!universalEnabled || shouldSuppressOnHost() || detectPlatform() !== null) return;
+  if (!universalEnabled || shouldSuppressOnHost()) return;
+  if (detectPlatform() !== null && document.querySelector(`[${QC_BTN_ATTR}]`) !== null) return;
   if (popoverEl && popoverEl.style.display === 'flex') return;
 
   const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
@@ -867,6 +957,10 @@ export function setQuickCheckConfig(config: {
 
   if (!quickCheckEnabled) {
     document.querySelectorAll(`[${QC_BTN_ATTR}]`).forEach((el) => el.remove());
+    if (periodicScanTimer) {
+      clearInterval(periodicScanTimer);
+      periodicScanTimer = null;
+    }
     hidePopover();
   } else {
     scanQuickCheckTargets();
@@ -881,6 +975,9 @@ export function setQuickCheckConfig(config: {
 export function installQuickCheck(): void {
   if (installed || shouldSuppressOnHost()) return;
   installed = true;
+
+  // Clear stale buttons left by a previous extension version before attaching fresh listeners
+  document.querySelectorAll(`[${QC_BTN_ATTR}]`).forEach((el) => el.remove());
 
   scanQuickCheckTargets();
   ensureObserver();
@@ -900,6 +997,10 @@ export function __resetQuickCheckForTests(): void {
   if (scanTimer) {
     clearTimeout(scanTimer);
     scanTimer = null;
+  }
+  if (periodicScanTimer) {
+    clearInterval(periodicScanTimer);
+    periodicScanTimer = null;
   }
   if (hoverRafId !== null) {
     cancelAnimationFrame(hoverRafId);

@@ -14,6 +14,7 @@ import {
   buildQuickCheckPrompt,
   QUICK_CHECK_ACTION_LABELS,
 } from '../shared/quick-check-prompts';
+import { isRestrictedUrl } from '../shared/safety';
 import {
   deleteConversation,
   deleteSchedule,
@@ -1120,6 +1121,24 @@ function setupLifecycleListeners(): void {
     });
 
     void syncSchedulesToAlarms();
+
+    // Best-effort inject updated content.js into already-open tabs after install/update
+    if (chrome.tabs?.query && chrome.scripting?.executeScript) {
+      void chrome.tabs
+        .query({ url: ['http://*/*', 'https://*/*'] })
+        .then((tabs) => {
+          for (const tab of tabs) {
+            if (typeof tab.id !== 'number' || isRestrictedUrl(tab.url || '')) continue;
+            void chrome.scripting
+              .executeScript({
+                target: { tabId: tab.id },
+                files: ['content.js'],
+              })
+              .catch(() => {});
+          }
+        })
+        .catch(() => {});
+    }
   });
 
   chrome.contextMenus?.onClicked?.addListener(async (info, tab) => {

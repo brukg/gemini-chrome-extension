@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ExternalLink, KeyRound, Loader2, RefreshCw, X } from 'lucide-react';
 import { ActiveTabBar } from './components/ActiveTabBar';
 import { ApprovalBanner } from './components/ApprovalBanner';
@@ -14,6 +14,53 @@ import { useAgentPort } from './hooks/useAgentPort';
 export function App() {
   const agent = useAgentPort();
   const [activeDrawer, setActiveDrawer] = useState<ActiveDrawer>('chat');
+  const isDetached = useMemo(
+    () =>
+      typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).get('detached') === '1',
+    []
+  );
+
+  const handleToggleDetach = useCallback(() => {
+    if (typeof chrome === 'undefined') return;
+    if (!isDetached) {
+      chrome.runtime
+        ?.sendMessage({
+          type: 'OPEN_DETACHED_POPUP',
+          conversationId: agent.activeConversationId ?? undefined,
+        })
+        .then((res: { ok?: boolean } | undefined) => {
+          if (res?.ok) {
+            window.close();
+          }
+        })
+        .catch(() => {});
+      return;
+    }
+
+    const windowId = agent.activeTab?.windowId;
+    if (typeof windowId === 'number' && windowId > 0 && chrome.sidePanel?.open) {
+      chrome.sidePanel
+        .open({ windowId })
+        .then(() => {
+          window.close();
+        })
+        .catch(() => {});
+      return;
+    }
+
+    chrome.windows
+      ?.getLastFocused?.({ windowTypes: ['normal'] })
+      .then((win) => {
+        if (typeof win?.id === 'number' && chrome.sidePanel?.open) {
+          return chrome.sidePanel.open({ windowId: win.id }).then(() => {
+            window.close();
+          });
+        }
+        return undefined;
+      })
+      .catch(() => {});
+  }, [agent.activeConversationId, agent.activeTab?.windowId, isDetached]);
 
   useEffect(() => {
     if (agent.recordedDraftSteps && agent.recordedDraftSteps.length > 0) {
@@ -64,6 +111,8 @@ export function App() {
         activeDrawer={activeDrawer}
         onSelectDrawer={setActiveDrawer}
         onNewChat={agent.newChat}
+        isDetached={isDetached}
+        onToggleDetach={handleToggleDetach}
       />
 
       {activeDrawer === 'chat' && (

@@ -76,6 +76,7 @@ describe('Exhaustive UI button verification across all components', () => {
     const onSwitchProvider = vi.fn();
     const onSelectDrawer = vi.fn();
     const onNewChat = vi.fn();
+    const onToggleDetach = vi.fn();
 
     const apiModels = [
       { id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash', description: 'Fast', badge: 'Fast' },
@@ -100,8 +101,13 @@ describe('Exhaustive UI button verification across all components', () => {
         activeDrawer="chat"
         onSelectDrawer={onSelectDrawer}
         onNewChat={onNewChat}
+        isDetached={false}
+        onToggleDetach={onToggleDetach}
       />
     );
+
+    fireEvent.click(screen.getByTestId('detach-panel-btn'));
+    expect(onToggleDetach).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByTitle('Back to chat'));
     expect(onSelectDrawer).toHaveBeenCalledWith('chat');
@@ -592,11 +598,47 @@ describe('Exhaustive UI button verification across all components', () => {
     fireEvent.click(screen.getByTitle('Delete shortcut'));
     expect(onDeleteShortcut).toHaveBeenCalledWith('sc1');
 
-    // SettingsPanel Unlimited toggle & memory add
+    // SettingsPanel Unlimited toggle, Quick-Check controls, & memory add
+    fireEvent.click(screen.getByTestId('setting-quick-check-buttons'));
+    expect(onUpdateSettings).toHaveBeenCalledWith({ quickCheckButtons: false });
+    fireEvent.click(screen.getByTestId('setting-universal-quick-check'));
+    expect(onUpdateSettings).toHaveBeenCalledWith({ universalQuickCheck: false });
+    fireEvent.change(screen.getByTestId('setting-quick-check-display'), {
+      target: { value: 'popup' },
+    });
+    expect(onUpdateSettings).toHaveBeenCalledWith({ quickCheckDisplayMode: 'popup' });
+
     const memInput = screen.getByPlaceholderText(/I prefer TypeScript/i);
     fireEvent.change(memInput, { target: { value: 'New memory' } });
     fireEvent.keyDown(memInput, { key: 'Enter' });
     expect(onUpdateSettings).toHaveBeenCalled();
+
+    const onToggleAttach = vi.fn();
+    render(
+      <Header
+        authProvider="web"
+        webSession={{ state: 'connected', currentModel: 'Fast' }}
+        webModel="Fast"
+        webModels={DEFAULT_WEB_MODELS}
+        mode="ask"
+        onModeChange={vi.fn()}
+        model="gemini-3.8-flash"
+        models={[]}
+        thinkingLevel="medium"
+        onModelChange={vi.fn()}
+        onSelectWebModel={vi.fn()}
+        onRefreshWebModels={vi.fn()}
+        onSelectThinkingLevel={vi.fn()}
+        onSwitchProvider={vi.fn()}
+        activeDrawer="chat"
+        onSelectDrawer={vi.fn()}
+        onNewChat={vi.fn()}
+        isDetached={true}
+        onToggleDetach={onToggleAttach}
+      />
+    );
+    fireEvent.click(screen.getByTestId('attach-panel-btn'));
+    expect(onToggleAttach).toHaveBeenCalledTimes(1);
 
     // OptionsApp ?requestMic=1 grants permission cleanly
     cleanup();

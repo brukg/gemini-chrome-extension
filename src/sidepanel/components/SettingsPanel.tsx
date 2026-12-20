@@ -507,6 +507,61 @@ export function SettingsPanel({
 
         <label className="flex items-start gap-2 cursor-pointer">
           <input
+            data-testid="setting-quick-check-buttons"
+            type="checkbox"
+            checked={settings.quickCheckButtons}
+            onChange={(e) => onUpdateSettings({ quickCheckButtons: e.target.checked })}
+            className="mt-0.5 rounded border-slate-300"
+          />
+          <span>
+            <span className="font-medium block">
+              Quick-Check Buttons on Social Posts (X, LinkedIn, Reddit, HN, GitHub)
+            </span>
+            <span className="text-[11px] text-slate-400">
+              Adds a compact sparkle button on posts for instant Fact-check, Key takeaways, Explain, Reply &amp; Ask.
+            </span>
+          </span>
+        </label>
+
+        <label className="flex items-start gap-2 cursor-pointer">
+          <input
+            data-testid="setting-universal-quick-check"
+            type="checkbox"
+            checked={settings.universalQuickCheck}
+            onChange={(e) => onUpdateSettings({ universalQuickCheck: e.target.checked })}
+            className="mt-0.5 rounded border-slate-300"
+          />
+          <span>
+            <span className="font-medium block">
+              Universal Quick-Check Hover Pill on All Websites
+            </span>
+            <span className="text-[11px] text-slate-400">
+              Shows a subtle hover pill on long articles and content blocks across any site.
+            </span>
+          </span>
+        </label>
+
+        <div>
+          <label className="block text-[11px] text-slate-500 mb-1">
+            Quick-Check Result Display (when Side Panel is closed)
+          </label>
+          <select
+            data-testid="setting-quick-check-display"
+            value={settings.quickCheckDisplayMode}
+            onChange={(e) =>
+              onUpdateSettings({
+                quickCheckDisplayMode: e.target.value === 'popup' ? 'popup' : 'inline',
+              })
+            }
+            className="w-full px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
+          >
+            <option value="inline">On-page floating card (with Pop-out)</option>
+            <option value="popup">Open Detached Popup Window directly</option>
+          </select>
+        </div>
+
+        <label className="flex items-start gap-2 cursor-pointer">
+          <input
             type="checkbox"
             checked={settings.enableCdp}
             onChange={async (e) => {

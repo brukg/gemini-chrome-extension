@@ -34,6 +34,9 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   enableCdp: false,
   autoAttachPageContext: true,
   floatingSelectionToolbar: true,
+  quickCheckButtons: true,
+  universalQuickCheck: true,
+  quickCheckDisplayMode: 'inline',
   maxSteps: 0,
   maxStepsVersion: 2,
   theme: 'system',
@@ -137,6 +140,9 @@ export async function getSettings(): Promise<ExtensionSettings> {
       typeof saved.webChatTitlePrefix === 'string'
         ? saved.webChatTitlePrefix
         : DEFAULT_SETTINGS.webChatTitlePrefix,
+    quickCheckButtons: saved.quickCheckButtons ?? DEFAULT_SETTINGS.quickCheckButtons,
+    universalQuickCheck: saved.universalQuickCheck ?? DEFAULT_SETTINGS.universalQuickCheck,
+    quickCheckDisplayMode: saved.quickCheckDisplayMode === 'popup' ? 'popup' : 'inline',
     maxSteps: migratedMaxSteps ?? DEFAULT_SETTINGS.maxSteps,
     maxStepsVersion: 2,
     sitePermissions: { ...DEFAULT_SETTINGS.sitePermissions, ...(saved.sitePermissions ?? {}) },

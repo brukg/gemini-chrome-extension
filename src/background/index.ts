@@ -11,6 +11,10 @@ import {
 } from '../shared/messaging';
 import { mergeModels, CURATED_MODELS } from '../shared/models';
 import {
+  buildQuickCheckPrompt,
+  QUICK_CHECK_ACTION_LABELS,
+} from '../shared/quick-check-prompts';
+import {
   deleteConversation,
   deleteSchedule,
   deleteShortcut,
@@ -43,6 +47,8 @@ import type {
   PanelToBackgroundMessage,
   PendingApproval,
   QueuedPanelAction,
+  QuickCheckAction,
+  QuickCheckTarget,
   RecordedStep,
   TabInfo,
 } from '../shared/types';
@@ -76,6 +82,7 @@ let currentSettingsCache: ExtensionSettings | null = null;
 let activeRunController: AbortController | null = null;
 let activeRunInfo: ActiveRunInfo | null = null;
 let activeOverlayTabId: number | undefined;
+let detachedPopupWindowId: number | null = null;
 
 let pendingApprovalState: {
   approval: PendingApproval;
@@ -174,6 +181,69 @@ async function buildStateSnapshot(): Promise<ExtensionStateSnapshot> {
 async function broadcastTabsChanged(): Promise<void> {
   const [activeTab, openTabs] = await Promise.all([getTargetTab(), listWindowTabs()]);
   broadcast({ type: 'ACTIVE_TAB_CHANGED', activeTab, openTabs });
+}
+
+async function openOrFocusDetachedPopup(opts?: {
+  conversationId?: string;
+}): Promise<{ ok: boolean; windowId?: number }> {
+  if (opts?.conversationId) {
+    await setActiveConversationId(opts.conversationId);
+    broadcast({ type: 'ACTIVE_CONVERSATION_UPDATED', conversationId: opts.conversationId });
+  }
+
+  const popupUrlPrefix = chrome.runtime.getURL('sidepanel.html');
+  let existingWindow: chrome.windows.Window | null = null;
+
+  if (detachedPopupWindowId !== null && chrome.windows?.get) {
+    try {
+      existingWindow = await chrome.windows.get(detachedPopupWindowId);
+    } catch {
+      detachedPopupWindowId = null;
+      existingWindow = null;
+    }
+  }
+
+  if (!existingWindow && chrome.windows?.getAll) {
+    try {
+      const popups = await chrome.windows.getAll({ populate: true, windowTypes: ['popup'] });
+      existingWindow =
+        popups.find((win) =>
+          (win.tabs ?? []).some((t) => (t.url || t.pendingUrl || '').startsWith(popupUrlPrefix))
+        ) ?? null;
+    } catch {
+      existingWindow = null;
+    }
+  }
+
+  if (existingWindow?.id !== undefined) {
+    detachedPopupWindowId = existingWindow.id;
+    await chrome.windows.update(existingWindow.id, { focused: true }).catch(() => {});
+    return { ok: true, windowId: existingWindow.id };
+  }
+
+  const normalWin = chrome.windows?.getLastFocused
+    ? await chrome.windows.getLastFocused({ windowTypes: ['normal'] }).catch(() => null)
+    : null;
+
+  const width = 440;
+  const height = Math.min(760, Math.max(580, (normalWin?.height ?? 760) - 80));
+  const createData: chrome.windows.CreateData = {
+    url: chrome.runtime.getURL('sidepanel.html?detached=1'),
+    type: 'popup',
+    width,
+    height,
+    focused: true,
+  };
+  if (typeof normalWin?.left === 'number' && typeof normalWin?.width === 'number') {
+    createData.left = Math.max(0, normalWin.left + normalWin.width - width - 20);
+  }
+  if (typeof normalWin?.top === 'number') {
+    createData.top = Math.max(0, normalWin.top + 60);
+  }
+
+  const created = await chrome.windows.create(createData);
+  detachedPopupWindowId = created?.id ?? null;
+  return { ok: true, windowId: created?.id };
 }
 
 function abortCurrentRun(): void {
@@ -923,15 +993,22 @@ async function handlePanelMessage(
       await chrome.action?.setBadgeText?.({ text: '' }).catch(() => {});
       break;
     }
+
+    case 'DETACH_TO_POPUP': {
+      await openOrFocusDetachedPopup({ conversationId: msg.conversationId });
+      break;
+    }
   }
 }
 
 async function runInlineSelectionPrompt(opts: {
   tabId?: number;
   runId: string;
+  conversationId?: string;
   prompt: string;
   title: string;
 }): Promise<void> {
+  const convId = opts.conversationId || createId('conv');
   const sendUpdate = (
     status: 'streaming' | 'done' | 'error',
     text: string,
@@ -942,6 +1019,7 @@ async function runInlineSelectionPrompt(opts: {
       .sendMessage(opts.tabId, {
         type: 'SELECTION_INLINE_UPDATE',
         runId: opts.runId,
+        conversationId: convId,
         status,
         text,
         error,
@@ -952,7 +1030,7 @@ async function runInlineSelectionPrompt(opts: {
   try {
     const settings = await getSettings();
     const conversation: Conversation = {
-      id: createId('conv'),
+      id: convId,
       title: opts.prompt.replace(/\s+/g, ' ').trim().slice(0, 60) || opts.title || 'Selection',
       createdAt: Date.now(),
       updatedAt: Date.now(),
@@ -1112,6 +1190,16 @@ function setupLifecycleListeners(): void {
   chrome.tabs.onRemoved.addListener(() => {
     void broadcastTabsChanged();
   });
+  chrome.windows?.onFocusChanged?.addListener((windowId) => {
+    if (windowId !== chrome.windows.WINDOW_ID_NONE && windowId !== detachedPopupWindowId) {
+      void broadcastTabsChanged();
+    }
+  });
+  chrome.windows?.onRemoved?.addListener((windowId) => {
+    if (windowId === detachedPopupWindowId) {
+      detachedPopupWindowId = null;
+    }
+  });
 
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (!message || typeof message !== 'object') return false;
@@ -1171,12 +1259,104 @@ function setupLifecycleListeners(): void {
         }
 
         const inlineRunId = createId('inline');
-        sendResponse({ ok: true, delivered: true, inlineRunId });
+        const conversationId = createId('conv');
+        sendResponse({ ok: true, delivered: true, inlineRunId, conversationId });
         void runInlineSelectionPrompt({
           tabId: sender.tab?.id,
           runId: inlineRunId,
+          conversationId,
           prompt,
           title,
+        });
+      })();
+      return true;
+    } else if (message.type === 'OPEN_DETACHED_POPUP') {
+      const conversationId =
+        typeof message.conversationId === 'string' && message.conversationId
+          ? message.conversationId
+          : undefined;
+      void openOrFocusDetachedPopup({ conversationId }).then(sendResponse);
+      return true;
+    } else if (message.type === 'QUICK_CHECK_ACTION') {
+      const action = String(message.action || 'explain') as QuickCheckAction;
+      const target = message.target as QuickCheckTarget | undefined;
+      const customQuestion = String(message.customQuestion || '').trim();
+      const displayTarget =
+        message.displayTarget === 'popup' || message.displayTarget === 'inline'
+          ? message.displayTarget
+          : undefined;
+
+      if (!target || typeof target.text !== 'string' || !target.text.trim()) {
+        sendResponse({ ok: false, delivered: false });
+        return false;
+      }
+
+      void (async () => {
+        const settings = await getSettings();
+        const prompt = buildQuickCheckPrompt(action, target, customQuestion);
+        const preferPopup =
+          displayTarget === 'popup' ||
+          (displayTarget !== 'inline' && settings.quickCheckDisplayMode === 'popup');
+
+        if (action === 'ask' && !customQuestion) {
+          if (connectedPorts.size > 0 || preferPopup) {
+            await setQueuedAction({
+              id: createId('queue'),
+              prompt,
+              autoSend: false,
+              mode: 'ask',
+              createdAt: Date.now(),
+            });
+            if (preferPopup && connectedPorts.size === 0) {
+              await openOrFocusDetachedPopup();
+            }
+            sendResponse({ ok: true, delivered: true, queued: true, openedPopup: preferPopup });
+            return;
+          }
+          sendResponse({ ok: true, delivered: false, inlineAsk: true });
+          return;
+        }
+
+        if (preferPopup) {
+          await setQueuedAction({
+            id: createId('queue'),
+            prompt,
+            autoSend: true,
+            mode: 'ask',
+            createdAt: Date.now(),
+          });
+          await openOrFocusDetachedPopup();
+          sendResponse({ ok: true, delivered: true, openedPopup: true });
+          return;
+        }
+
+        if (connectedPorts.size > 0) {
+          await setQueuedAction({
+            id: createId('queue'),
+            prompt,
+            autoSend: true,
+            mode: 'ask',
+            createdAt: Date.now(),
+          });
+          sendResponse({ ok: true, delivered: true, queued: true });
+          return;
+        }
+
+        const inlineRunId = createId('inline');
+        const conversationId = createId('conv');
+        sendResponse({
+          ok: true,
+          delivered: true,
+          inlineRunId,
+          conversationId,
+          title: QUICK_CHECK_ACTION_LABELS[action] || 'Quick Check',
+        });
+        void runInlineSelectionPrompt({
+          tabId: sender.tab?.id,
+          runId: inlineRunId,
+          conversationId,
+          prompt,
+          title: target.sourceLabel || target.title || 'Quick Check',
         });
       })();
       return true;

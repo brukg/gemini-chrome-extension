@@ -6,6 +6,21 @@ export type ThemeMode = 'system' | 'light' | 'dark';
 export type ActionRisk = 'read' | 'write' | 'high';
 export type SitePermissionOverride = 'auto-safe' | 'blocked';
 export type WebToolMode = 'deep_research' | 'canvas' | 'create_image' | 'guided_learning';
+export type QuickCheckDisplayMode = 'inline' | 'popup';
+export type QuickCheckAction = 'fact_check' | 'summarize' | 'explain' | 'reply' | 'ask';
+export type QuickCheckPlatform = 'x' | 'linkedin' | 'reddit' | 'hackernews' | 'github' | 'article';
+
+export interface QuickCheckTarget {
+  platform: QuickCheckPlatform;
+  author?: string;
+  handle?: string;
+  timestamp?: string;
+  title?: string;
+  text: string;
+  quotedText?: string;
+  url: string;
+  sourceLabel: string;
+}
 
 export interface WebChatMetadata {
   cid: string;
@@ -69,6 +84,9 @@ export interface ExtensionSettings {
   enableCdp: boolean;
   autoAttachPageContext: boolean;
   floatingSelectionToolbar: boolean;
+  quickCheckButtons: boolean;
+  universalQuickCheck: boolean;
+  quickCheckDisplayMode: QuickCheckDisplayMode;
   maxSteps: number;
   maxStepsVersion?: number;
   theme: ThemeMode;
@@ -394,6 +412,7 @@ export type PanelToBackgroundMessage =
   | { type: 'TEST_CONNECTION'; apiKey: string; baseUrl: string }
   | { type: 'SYNC_MODELS'; apiKey?: string; baseUrl?: string }
   | { type: 'UPDATE_SETTINGS'; settings: Partial<ExtensionSettings> }
+  | { type: 'DETACH_TO_POPUP'; conversationId?: string }
   | { type: 'SET_ACTIVE_CONVERSATION'; conversationId: string | null }
   | { type: 'DELETE_CONVERSATION'; conversationId: string }
   | { type: 'SAVE_SHORTCUT'; shortcut: WorkflowShortcut }
@@ -454,9 +473,11 @@ export type ContentRequest =
   | { type: 'GET_YOUTUBE_TRANSCRIPT' }
   | { type: 'SEEK_YOUTUBE'; seconds: number }
   | { type: 'SET_SELECTION_TOOLBAR'; enabled: boolean }
+  | { type: 'SET_QUICK_CHECK_CONFIG'; enabled: boolean; universalEnabled: boolean }
   | {
       type: 'SELECTION_INLINE_UPDATE';
       runId: string;
+      conversationId?: string;
       status: 'streaming' | 'done' | 'error';
       text: string;
       error?: string;

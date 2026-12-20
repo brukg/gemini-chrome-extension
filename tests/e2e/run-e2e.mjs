@@ -76,8 +76,10 @@ function startMockServer() {
   <head><title>Acme Portal Demo</title></head>
   <body style="font-family: sans-serif; max-width: 640px; margin: 40px auto; padding: 16px;">
     <h1>Acme Portal Demo</h1>
-    <article>
+    <article style="padding: 16px; border: 1px solid #e2e8f0; border-radius: 8px;">
+      <h2>Quarterly Summary</h2>
       <p id="revenue-p">Quarterly revenue reached $4.2M with 99.95% uptime across three regions.</p>
+      <p>Customer adoption expanded steadily across enterprise accounts while support response times stayed below target SLA thresholds throughout the entire quarter.</p>
     </article>
     <form id="portal-form" style="margin-top: 20px; display: grid; gap: 10px;">
       <label for="full-name">Full Name</label>
@@ -98,6 +100,49 @@ function startMockServer() {
         document.getElementById('status-result').textContent = 'Applied for ' + name + ' (' + tier + ')';
       });
     </script>
+  </body>
+</html>`);
+      return;
+    }
+
+    // 1b. Social post fixtures for Quick-Check adapters
+    if (req.method === 'GET' && url.pathname === '/fixture-x') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(`<!doctype html>
+<html data-gemini-test-platform="x">
+  <head><title>X Post Fixture</title></head>
+  <body style="font-family: sans-serif; max-width: 600px; margin: 40px auto; padding: 16px;">
+    <article data-testid="tweet" style="border: 1px solid #cbd5e1; border-radius: 12px; padding: 16px;">
+      <div data-testid="User-Name"><strong>Ada</strong> <span>@ada</span></div>
+      <a href="/ada/status/12345"><time datetime="2026-12-20T10:00:00Z">5m</time></a>
+      <div data-testid="tweetText" style="margin: 12px 0;">New grid battery deployments cut peak electricity prices by 35% in Q4.</div>
+      <div role="group" style="display: flex; gap: 12px; align-items: center;">
+        <button data-testid="reply" type="button">Reply</button>
+        <button data-testid="retweet" type="button">Repost</button>
+        <button data-testid="like" type="button">Like</button>
+      </div>
+    </article>
+  </body>
+</html>`);
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/fixture-linkedin') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(`<!doctype html>
+<html data-gemini-test-platform="linkedin">
+  <head><title>LinkedIn Post Fixture</title></head>
+  <body style="font-family: sans-serif; max-width: 600px; margin: 40px auto; padding: 16px;">
+    <div class="feed-shared-update-v2" style="border: 1px solid #cbd5e1; border-radius: 12px; padding: 16px;">
+      <div class="update-components-actor__name" style="font-weight: 600;">Grace Hopper</div>
+      <div class="feed-shared-update-v2__description" style="margin: 12px 0;">
+        Launched our latest compiler verification milestone with 40% fewer regressions in production.
+      </div>
+      <div class="feed-shared-social-action-bar" style="display: flex; gap: 12px; align-items: center;">
+        <button type="button">Like</button>
+        <button type="button">Comment</button>
+      </div>
+    </div>
   </body>
 </html>`);
       return;
@@ -222,7 +267,11 @@ function startMockServer() {
       let replyText = `Echo (${currentModel} | ${cid}): ${prompt.slice(0, 60)}`;
       let thoughtText = '';
 
-      if (prompt.includes('Explain this clearly:')) {
+      if (prompt.includes('Fact-check this post.')) {
+        replyText = 'Fact-check verdict: Claim verified with context.';
+      } else if (prompt.includes('[Source: LinkedIn post]')) {
+        replyText = 'LinkedIn takeaways: Key product milestone.';
+      } else if (prompt.includes('Explain this clearly:')) {
         replyText = 'Selection Explain OK ($4.2M)';
       } else if (prompt.includes('Summarize this concisely:')) {
         replyText = 'Selection Summarize OK ($4.2M)';
@@ -726,6 +775,9 @@ async function run() {
 
     assert.deepEqual(panelErrors, [], `Unexpected sidepanel errors: ${panelErrors.join('; ')}`);
 
+    // Docked Side Panel renders Detach button
+    await sidepanelPage.waitForSelector('[data-testid="detach-panel-btn"]', { timeout: 5000 });
+
     // Test Closed-Panel mode: close Side Panel so connectedPorts.size === 0
     await sidepanelPage.close();
     await fixturePage.bringToFront();
@@ -778,7 +830,104 @@ async function run() {
       { timeout: 15000 }
     );
 
-    // 8. Options page + ?requestMic=1 permission banner render cleanly
+    // 8. Quick-Check buttons (X inline Fact-check -> Pop-out to Detached Popup -> LinkedIn summary -> Universal Hover Pill)
+    const xPage = await context.newPage();
+    await xPage.goto(`${baseUrl}/fixture-x`, { waitUntil: 'domcontentloaded' });
+    await xPage.waitForSelector('[data-gemini-qc-btn="x"]', { timeout: 10000 });
+    await xPage.click('[data-gemini-qc-btn="x"]');
+    await xPage.waitForFunction(
+      () => {
+        const host = document.getElementById('gemini-chrome-overlay-root');
+        const btn = host?.shadowRoot?.querySelector('[data-testid="qc-action-fact_check"]');
+        return Boolean(btn);
+      },
+      null,
+      { timeout: 5000 }
+    );
+    const factCheckCoords = await xPage.evaluate(() => {
+      const host = document.getElementById('gemini-chrome-overlay-root');
+      const btn = host?.shadowRoot?.querySelector('[data-testid="qc-action-fact_check"]');
+      const r = btn.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    });
+    await xPage.mouse.click(factCheckCoords.x, factCheckCoords.y);
+    await xPage.waitForFunction(
+      () => {
+        const host = document.getElementById('gemini-chrome-overlay-root');
+        const body = host?.shadowRoot?.querySelector('[data-testid="gemini-selection-result-body"]');
+        return body && body.textContent && body.textContent.includes('Fact-check verdict: Claim verified with context.');
+      },
+      null,
+      { timeout: 15000 }
+    );
+
+    // Pop out inline card directly into a Detached Popup window (sidepanel.html?detached=1)
+    const popupPromise = context.waitForEvent('page', { timeout: 10000 });
+    const popoutCoords = await xPage.evaluate(() => {
+      const host = document.getElementById('gemini-chrome-overlay-root');
+      const btn = host?.shadowRoot?.querySelector('[data-testid="gemini-selection-popout"]');
+      const r = btn.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    });
+    await xPage.mouse.click(popoutCoords.x, popoutCoords.y);
+    const detachedPopup = await popupPromise;
+    await detachedPopup.waitForLoadState('domcontentloaded');
+    await detachedPopup.waitForSelector('[data-testid="attach-panel-btn"]', { timeout: 10000 });
+    await detachedPopup.waitForFunction(
+      () => document.body.innerText.includes('Fact-check verdict: Claim verified with context.'),
+      null,
+      { timeout: 10000 }
+    );
+
+    // LinkedIn post Check -> streams into the open Detached Popup window
+    const liPage = await context.newPage();
+    await liPage.goto(`${baseUrl}/fixture-linkedin`, { waitUntil: 'domcontentloaded' });
+    await liPage.waitForSelector('[data-gemini-qc-btn="linkedin"]', { timeout: 10000 });
+    await liPage.click('[data-gemini-qc-btn="linkedin"]');
+    const liSumCoords = await liPage.evaluate(() => {
+      const host = document.getElementById('gemini-chrome-overlay-root');
+      const btn = host?.shadowRoot?.querySelector('[data-testid="qc-action-summarize"]');
+      const r = btn.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    });
+    await liPage.mouse.click(liSumCoords.x, liSumCoords.y);
+    await detachedPopup.waitForFunction(
+      () => document.body.innerText.includes('LinkedIn takeaways: Key product milestone.'),
+      null,
+      { timeout: 15000 }
+    );
+    await detachedPopup.close();
+
+    // Universal hover pill on generic /fixture <article>
+    await fixturePage.bringToFront();
+    await fixturePage.hover('article');
+    await fixturePage.waitForFunction(
+      () => {
+        const host = document.getElementById('gemini-chrome-overlay-root');
+        const pill = host?.shadowRoot?.querySelector('[data-testid="gemini-universal-qc-pill"]');
+        return pill && getComputedStyle(pill).display !== 'none';
+      },
+      null,
+      { timeout: 5000 }
+    );
+    const pillCoords = await fixturePage.evaluate(() => {
+      const host = document.getElementById('gemini-chrome-overlay-root');
+      const pill = host?.shadowRoot?.querySelector('[data-testid="gemini-universal-qc-pill"]');
+      const r = pill.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    });
+    await fixturePage.mouse.click(pillCoords.x, pillCoords.y);
+    await fixturePage.waitForFunction(
+      () => {
+        const host = document.getElementById('gemini-chrome-overlay-root');
+        const pop = host?.shadowRoot?.querySelector('[data-testid="gemini-qc-popover"]');
+        return pop && getComputedStyle(pop).display !== 'none';
+      },
+      null,
+      { timeout: 5000 }
+    );
+
+    // 9. Options page + ?requestMic=1 permission banner render cleanly
     const optionsPage = await context.newPage();
     const optionsErrors = [];
     optionsPage.on('pageerror', (err) => optionsErrors.push(err.message));

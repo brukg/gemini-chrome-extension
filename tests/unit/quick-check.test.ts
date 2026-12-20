@@ -1,0 +1,189 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { OVERLAY_ROOT_ID } from '../../src/content/dom-snapshot';
+import {
+  __resetQuickCheckForTests,
+  installQuickCheck,
+  scanQuickCheckTargets,
+  setQuickCheckConfig,
+} from '../../src/content/quick-check';
+import { buildQuickCheckPrompt } from '../../src/shared/quick-check-prompts';
+import type { QuickCheckTarget } from '../../src/shared/types';
+
+function getShadowRoot(): ShadowRoot {
+  const host = document.getElementById(OVERLAY_ROOT_ID);
+  expect(host?.shadowRoot).toBeTruthy();
+  return host!.shadowRoot!;
+}
+
+describe('quick-check prompt builder', () => {
+  const sampleTarget: QuickCheckTarget = {
+    platform: 'x',
+    author: 'Ada Lovelace',
+    handle: '@ada',
+    timestamp: '2026-12-20T10:00:00Z',
+    text: 'Benchmark shows 2x faster inference with quantized weights.',
+    quotedText: 'Original thread discussing memory bandwidth limits.',
+    url: 'https://x.com/ada/status/123',
+    sourceLabel: 'X post',
+  };
+
+  it('builds structured prompts for all 5 actions including quoted text', () => {
+    expect(buildQuickCheckPrompt('fact_check', sampleTarget)).toContain('Fact-check this post');
+    expect(buildQuickCheckPrompt('summarize', sampleTarget)).toContain('key takeaways');
+    expect(buildQuickCheckPrompt('explain', sampleTarget)).toContain('Explain this post');
+    expect(buildQuickCheckPrompt('reply', sampleTarget)).toContain('Draft 3 natural, concise reply options');
+    expect(buildQuickCheckPrompt('ask', sampleTarget, 'Is this realistic?')).toContain('Is this realistic?');
+
+    const full = buildQuickCheckPrompt('fact_check', sampleTarget);
+    expect(full).toContain('[Source: X post]');
+    expect(full).toContain('Author: Ada Lovelace @ada');
+    expect(full).toContain('[Quoted / Embedded post]');
+    expect(full).toContain('memory bandwidth limits');
+  });
+});
+
+describe('quick-check content adapters', () => {
+  let sendMessageMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    __resetQuickCheckForTests();
+    document.documentElement.removeAttribute('data-gemini-test-platform');
+    document.body.innerHTML = '';
+
+    sendMessageMock = vi.fn().mockImplementation(async (msg: { type: string }) => {
+      if (msg.type === 'QUICK_CHECK_ACTION') {
+        return {
+          ok: true,
+          delivered: true,
+          inlineRunId: 'run_qc_1',
+          conversationId: 'conv_qc_1',
+          title: 'Fact-check',
+        };
+      }
+      if (msg.type === 'OPEN_DETACHED_POPUP') {
+        return { ok: true, windowId: 77 };
+      }
+      return { ok: true };
+    });
+
+    vi.stubGlobal('chrome', {
+      runtime: {
+        sendMessage: sendMessageMock,
+      },
+    });
+  });
+
+  afterEach(() => {
+    __resetQuickCheckForTests();
+    document.documentElement.removeAttribute('data-gemini-test-platform');
+    vi.unstubAllGlobals();
+  });
+
+  it('injects X button idempotently, extracts tweet + quote, runs Fact-check, and pops out to popup', async () => {
+    document.documentElement.setAttribute('data-gemini-test-platform', 'x');
+    document.body.innerHTML = `
+      <article data-testid="tweet">
+        <div data-testid="User-Name"><span>Ada</span><span>@ada</span></div>
+        <a href="/ada/status/999"><time datetime="2026-12-20T12:00:00Z">2m</time></a>
+        <div data-testid="tweetText">Solar capacity doubled in 3 years.</div>
+        <div data-testid="tweetText">Quoted report on grid storage costs.</div>
+        <div role="group">
+          <button data-testid="reply">Reply</button>
+          <button data-testid="like">Like</button>
+        </div>
+      </article>
+    `;
+
+    installQuickCheck();
+    scanQuickCheckTargets();
+
+    const buttons = document.querySelectorAll('[data-gemini-qc-btn="x"]');
+    expect(buttons.length).toBe(1);
+
+    (buttons[0] as HTMLButtonElement).click();
+    const shadow = getShadowRoot();
+    const popover = shadow.querySelector('[data-testid="gemini-qc-popover"]') as HTMLElement;
+    expect(popover.style.display).toBe('flex');
+
+    (shadow.querySelector('[data-testid="qc-action-fact_check"]') as HTMLButtonElement).click();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(sendMessageMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'QUICK_CHECK_ACTION',
+        action: 'fact_check',
+        target: expect.objectContaining({
+          platform: 'x',
+          handle: '@ada',
+          text: 'Solar capacity doubled in 3 years.',
+          quotedText: 'Quoted report on grid storage costs.',
+        }),
+      })
+    );
+
+    const card = shadow.querySelector('[data-testid="gemini-selection-result"]') as HTMLElement;
+    expect(card.style.display).toBe('flex');
+
+    (shadow.querySelector('[data-testid="gemini-selection-popout"]') as HTMLButtonElement).click();
+    await Promise.resolve();
+
+    expect(sendMessageMock).toHaveBeenCalledWith({
+      type: 'OPEN_DETACHED_POPUP',
+      conversationId: 'conv_qc_1',
+    });
+  });
+
+  it('injects LinkedIn Check button and extracts post text', async () => {
+    document.documentElement.setAttribute('data-gemini-test-platform', 'linkedin');
+    document.body.innerHTML = `
+      <div class="feed-shared-update-v2">
+        <span class="update-components-actor__name">Grace Hopper</span>
+        <div class="feed-shared-update-v2__description">
+          Shipping our new compiler diagnostics engine to all engineering teams today.
+        </div>
+        <div class="feed-shared-social-action-bar">
+          <button>Like</button>
+          <button>Comment</button>
+        </div>
+      </div>
+    `;
+
+    installQuickCheck();
+    const btn = document.querySelector('[data-gemini-qc-btn="linkedin"]') as HTMLButtonElement;
+    expect(btn).toBeTruthy();
+
+    btn.click();
+    const shadow = getShadowRoot();
+    (shadow.querySelector('[data-testid="qc-action-summarize"]') as HTMLButtonElement).click();
+    await Promise.resolve();
+
+    expect(sendMessageMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'QUICK_CHECK_ACTION',
+        action: 'summarize',
+        target: expect.objectContaining({
+          platform: 'linkedin',
+          author: 'Grace Hopper',
+        }),
+      })
+    );
+  });
+
+  it('removes injected buttons when disabled via setQuickCheckConfig', () => {
+    document.documentElement.setAttribute('data-gemini-test-platform', 'x');
+    document.body.innerHTML = `
+      <article data-testid="tweet">
+        <div data-testid="tweetText">Test tweet</div>
+        <div role="group"><button data-testid="reply">Reply</button></div>
+      </article>
+    `;
+
+    installQuickCheck();
+    expect(document.querySelectorAll('[data-gemini-qc-btn="x"]').length).toBe(1);
+
+    setQuickCheckConfig({ enabled: false, universalEnabled: false });
+    expect(document.querySelectorAll('[data-gemini-qc-btn="x"]').length).toBe(0);
+  });
+});

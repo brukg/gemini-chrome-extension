@@ -1,4 +1,4 @@
-import { Clock, History, Plus, Settings, Workflow } from 'lucide-react';
+import { Clock, History, PanelRight, PictureInPicture2, Plus, Settings, Workflow } from 'lucide-react';
 import type {
   AgentMode,
   AuthProvider,
@@ -30,6 +30,8 @@ interface HeaderProps {
   activeDrawer: ActiveDrawer;
   onSelectDrawer: (drawer: ActiveDrawer) => void;
   onNewChat: () => void;
+  isDetached?: boolean;
+  onToggleDetach?: () => void;
 }
 
 export function Header({
@@ -50,6 +52,8 @@ export function Header({
   activeDrawer,
   onSelectDrawer,
   onNewChat,
+  isDetached = false,
+  onToggleDetach,
 }: HeaderProps) {
   return (
     <header className="h-12 shrink-0 px-2.5 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between gap-1.5">
@@ -164,6 +168,23 @@ export function Header({
         >
           <Clock className="w-4 h-4" />
         </button>
+
+        {onToggleDetach && (
+          <button
+            type="button"
+            data-testid={isDetached ? 'attach-panel-btn' : 'detach-panel-btn'}
+            onClick={onToggleDetach}
+            title={isDetached ? 'Attach to Side Panel' : 'Detach to Popup Window'}
+            aria-label={isDetached ? 'Attach to Side Panel' : 'Detach to Popup Window'}
+            className="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
+          >
+            {isDetached ? (
+              <PanelRight className="w-4 h-4" />
+            ) : (
+              <PictureInPicture2 className="w-4 h-4" />
+            )}
+          </button>
+        )}
 
         <button
           type="button"

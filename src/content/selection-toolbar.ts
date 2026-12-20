@@ -6,6 +6,7 @@ export type SelectionToolbarAction = 'ask' | 'explain' | 'summarize' | 'translat
 
 export interface SelectionInlineUpdatePayload {
   runId: string;
+  conversationId?: string;
   status: 'streaming' | 'done' | 'error';
   text: string;
   error?: string;
@@ -29,7 +30,9 @@ let resultCardEl: HTMLElement | null = null;
 let resultBodyEl: HTMLElement | null = null;
 let resultTitleEl: HTMLElement | null = null;
 let activeInlineRunId: string | null = null;
+let activeInlineConversationId: string | null = null;
 let activeInlineText = '';
+let activeAskSubmitHandler: ((question: string) => void) | null = null;
 let currentSelectionText = '';
 
 function isEditableElement(node: Node | null): boolean {
@@ -64,6 +67,7 @@ function hideResultCard(): void {
     resultCardEl.style.display = 'none';
   }
   activeInlineRunId = null;
+  activeInlineConversationId = null;
 }
 
 function ensureInlineStyles(): void {
@@ -244,7 +248,7 @@ function ensureInlineStyles(): void {
   root.appendChild(style);
 }
 
-function showResultCard(title: string, runId: string): void {
+function showResultCard(title: string, runId: string, conversationId?: string): void {
   ensureInlineStyles();
   const root = ensureOverlayRoot();
   if (!resultCardEl || !resultCardEl.isConnected) {
@@ -261,6 +265,25 @@ function showResultCard(title: string, runId: string): void {
 
     const actions = document.createElement('div');
     actions.className = 'sel-card-actions';
+
+    const popoutBtn = document.createElement('button');
+    popoutBtn.type = 'button';
+    popoutBtn.className = 'sel-icon-btn';
+    popoutBtn.setAttribute('data-testid', 'gemini-selection-popout');
+    popoutBtn.textContent = 'Pop out';
+    popoutBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const targetConvId = activeInlineConversationId || undefined;
+      if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+        void chrome.runtime
+          .sendMessage({
+            type: 'OPEN_DETACHED_POPUP',
+            conversationId: targetConvId,
+          })
+          .catch(() => {});
+      }
+      hideResultCard();
+    });
 
     const copyBtn = document.createElement('button');
     copyBtn.type = 'button';
@@ -289,6 +312,7 @@ function showResultCard(title: string, runId: string): void {
       hideResultCard();
     });
 
+    actions.appendChild(popoutBtn);
     actions.appendChild(copyBtn);
     actions.appendChild(closeBtn);
     header.appendChild(actions);
@@ -312,6 +336,7 @@ function showResultCard(title: string, runId: string): void {
   }
 
   activeInlineRunId = runId;
+  activeInlineConversationId = conversationId ?? null;
   activeInlineText = '';
   if (resultTitleEl) {
     resultTitleEl.textContent = '';
@@ -355,13 +380,14 @@ function sendSelectionAction(
               queued?: boolean;
               inlineAsk?: boolean;
               inlineRunId?: string;
+              conversationId?: string;
             }
           | undefined
       ) => {
         if (!res) return;
         if (res.inlineRunId) {
           hideAskBox();
-          showResultCard(ACTION_LABELS[action] || 'Gemini', res.inlineRunId);
+          showResultCard(ACTION_LABELS[action] || 'Gemini', res.inlineRunId, res.conversationId);
           return;
         }
         if (res.inlineAsk) {
@@ -378,9 +404,14 @@ function sendSelectionAction(
     });
 }
 
-function showAskBox(selectedText: string): void {
+function showAskBox(
+  selectedText: string,
+  onSubmit?: (question: string) => void,
+  placeholder = 'Ask Gemini about this selection...'
+): void {
   ensureInlineStyles();
   const root = ensureOverlayRoot();
+  activeAskSubmitHandler = onSubmit ?? null;
   if (!askBoxEl || !askBoxEl.isConnected) {
     const box = document.createElement('div');
     box.className = 'sel-card';
@@ -422,7 +453,7 @@ function showAskBox(selectedText: string): void {
     input.type = 'text';
     input.className = 'sel-ask-input';
     input.setAttribute('data-testid', 'gemini-selection-ask-input');
-    input.placeholder = 'Ask Gemini about this selection...';
+    input.placeholder = placeholder;
 
     const sendBtn = document.createElement('button');
     sendBtn.type = 'button';
@@ -433,9 +464,16 @@ function showAskBox(selectedText: string): void {
     const submitQuestion = () => {
       const q = input.value.trim();
       const targetText = box.dataset.selectionText || currentSelectionText;
-      if (!q || !targetText) return;
+      if (!q) return;
       input.value = '';
       hideAskBox();
+      if (activeAskSubmitHandler) {
+        const handler = activeAskSubmitHandler;
+        activeAskSubmitHandler = null;
+        handler(q);
+        return;
+      }
+      if (!targetText) return;
       sendSelectionAction('ask', targetText, q);
     };
 
@@ -475,17 +513,42 @@ function showAskBox(selectedText: string): void {
     '[data-testid="gemini-selection-ask-input"]'
   ) as HTMLInputElement | null;
   if (inputEl) {
+    inputEl.placeholder = placeholder;
     setTimeout(() => inputEl.focus(), 10);
   }
 }
 
+export function showInlineResultCard(
+  title: string,
+  runId: string,
+  conversationId?: string
+): void {
+  hideAskBox();
+  showResultCard(title, runId, conversationId);
+}
+
+export function showInlineAskBox(
+  previewText: string,
+  onSubmit: (question: string) => void,
+  placeholder = 'Ask Gemini about this post...'
+): void {
+  showAskBox(previewText, onSubmit, placeholder);
+}
+
+export function showInlineToast(message: string): void {
+  showToast(message);
+}
+
 export function updateSelectionInlineResult(payload: SelectionInlineUpdatePayload): void {
   if (!resultCardEl || !resultBodyEl || !resultCardEl.isConnected) {
-    showResultCard('Gemini', payload.runId);
+    showResultCard('Gemini', payload.runId, payload.conversationId);
   }
   if (!resultCardEl || !resultBodyEl) return;
   if (activeInlineRunId && payload.runId !== activeInlineRunId) return;
   activeInlineRunId = payload.runId;
+  if (payload.conversationId) {
+    activeInlineConversationId = payload.conversationId;
+  }
   if (payload.status === 'error') {
     resultBodyEl.classList.add('is-error');
     resultBodyEl.textContent = payload.error || 'Could not get a response from Gemini.';

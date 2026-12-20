@@ -14,6 +14,7 @@ import {
 import { getCapturedConsoleLogs, installConsoleCapture } from './console-capture';
 import { captureDomSnapshot, extractPageText } from './dom-snapshot';
 import { setAgentActiveOverlay, setSetOfMarkBadges, startRegionSelection } from './overlay';
+import { installQuickCheck, setQuickCheckConfig } from './quick-check';
 import { startWorkflowRecording, stopWorkflowRecording } from './recorder';
 import {
   installSelectionToolbar,
@@ -137,6 +138,15 @@ async function handleContentRequest(req: ContentRequest): Promise<ContentRespons
       case 'SET_SELECTION_TOOLBAR':
         setSelectionToolbarEnabled(req.enabled);
         return { ok: true, data: { enabled: req.enabled } };
+      case 'SET_QUICK_CHECK_CONFIG':
+        setQuickCheckConfig({
+          enabled: req.enabled,
+          universalEnabled: req.universalEnabled,
+        });
+        return {
+          ok: true,
+          data: { enabled: req.enabled, universalEnabled: req.universalEnabled },
+        };
       case 'SELECTION_INLINE_UPDATE':
         updateSelectionInlineResult(req);
         return { ok: true, data: { updated: true } };
@@ -155,24 +165,45 @@ if (!window.__GEMINI_CHROME_EXT_LOADED__) {
   window.__GEMINI_CHROME_EXT_LOADED__ = true;
   installConsoleCapture();
   installSelectionToolbar();
+  installQuickCheck();
 
   if (typeof chrome !== 'undefined' && chrome.storage?.local) {
     chrome.storage.local
       .get('gemini_chrome_settings')
       .then((res) => {
-        const s = res.gemini_chrome_settings as { floatingSelectionToolbar?: boolean } | undefined;
+        const s = res.gemini_chrome_settings as
+          | {
+              floatingSelectionToolbar?: boolean;
+              quickCheckButtons?: boolean;
+              universalQuickCheck?: boolean;
+            }
+          | undefined;
         if (s && typeof s.floatingSelectionToolbar === 'boolean') {
           setSelectionToolbarEnabled(s.floatingSelectionToolbar);
+        }
+        if (s) {
+          setQuickCheckConfig({
+            enabled: s.quickCheckButtons,
+            universalEnabled: s.universalQuickCheck,
+          });
         }
       })
       .catch(() => {});
 
     chrome.storage.onChanged?.addListener((changes, area) => {
       if (area === 'local' && changes.gemini_chrome_settings?.newValue) {
-        const s = changes.gemini_chrome_settings.newValue as { floatingSelectionToolbar?: boolean };
+        const s = changes.gemini_chrome_settings.newValue as {
+          floatingSelectionToolbar?: boolean;
+          quickCheckButtons?: boolean;
+          universalQuickCheck?: boolean;
+        };
         if (typeof s.floatingSelectionToolbar === 'boolean') {
           setSelectionToolbarEnabled(s.floatingSelectionToolbar);
         }
+        setQuickCheckConfig({
+          enabled: s.quickCheckButtons,
+          universalEnabled: s.universalQuickCheck,
+        });
       }
     });
   }

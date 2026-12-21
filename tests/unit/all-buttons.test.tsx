@@ -614,6 +614,7 @@ describe('Exhaustive UI button verification across all components', () => {
     expect(onUpdateSettings).toHaveBeenCalled();
 
     const onToggleAttach = vi.fn();
+    const onMinimizeToQuickCard = vi.fn();
     render(
       <Header
         authProvider="web"
@@ -635,10 +636,13 @@ describe('Exhaustive UI button verification across all components', () => {
         onNewChat={vi.fn()}
         isDetached={true}
         onToggleDetach={onToggleAttach}
+        onMinimizeToQuickCard={onMinimizeToQuickCard}
       />
     );
     fireEvent.click(screen.getByTestId('attach-panel-btn'));
     expect(onToggleAttach).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByTestId('minimize-quick-card-btn'));
+    expect(onMinimizeToQuickCard).toHaveBeenCalledTimes(1);
 
     // OptionsApp ?requestMic=1 grants permission cleanly
     cleanup();

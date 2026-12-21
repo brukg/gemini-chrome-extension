@@ -54,6 +54,13 @@ async function bundleExtensionScripts() {
   });
 
   // Content scripts injected into host pages must be classic IIFE scripts with zero ES module syntax.
+  // Explicitly alias marked/dompurify to local node_modules so ancestor Yarn .pnp.cjs files cannot hijack resolution.
+  const markedEntry = path.join(ROOT, 'node_modules', 'marked', 'lib', 'marked.esm.js');
+  const dompurifyEntry = path.join(ROOT, 'node_modules', 'dompurify', 'dist', 'purify.es.mjs');
+  const contentAliases = {};
+  if (fs.existsSync(markedEntry)) contentAliases.marked = markedEntry;
+  if (fs.existsSync(dompurifyEntry)) contentAliases.dompurify = dompurifyEntry;
+
   await esbuild.build({
     entryPoints: [path.join(ROOT, 'src', 'content', 'index.ts')],
     outfile: path.join(DIST, 'content.js'),
@@ -63,6 +70,8 @@ async function bundleExtensionScripts() {
     target: 'chrome120',
     sourcemap: false,
     minify: false,
+    absWorkingDir: ROOT,
+    alias: contentAliases,
   });
 }
 

@@ -12,6 +12,7 @@ import {
 import { mergeModels, CURATED_MODELS } from '../shared/models';
 import {
   buildQuickCheckPrompt,
+  buildQuickCheckTitle,
   QUICK_CHECK_ACTION_LABELS,
 } from '../shared/quick-check-prompts';
 import { isRestrictedUrl } from '../shared/safety';
@@ -84,6 +85,17 @@ let activeRunController: AbortController | null = null;
 let activeRunInfo: ActiveRunInfo | null = null;
 let activeOverlayTabId: number | undefined;
 let detachedPopupWindowId: number | null = null;
+let activeInlineController: AbortController | null = null;
+let activeInlineRunId: string | null = null;
+let activeInlineLiveState: { conversation: Conversation; runId: string } | null = null;
+
+function abortInlineRun(runId?: string): void {
+  if (activeInlineController && (!runId || activeInlineRunId === runId)) {
+    activeInlineController.abort();
+    activeInlineController = null;
+    activeInlineRunId = null;
+  }
+}
 
 let pendingApprovalState: {
   approval: PendingApproval;
@@ -188,6 +200,9 @@ async function openOrFocusDetachedPopup(opts?: {
   conversationId?: string;
 }): Promise<{ ok: boolean; windowId?: number }> {
   if (opts?.conversationId) {
+    if (activeInlineLiveState?.conversation.id === opts.conversationId) {
+      await saveConversation(activeInlineLiveState.conversation);
+    }
     await setActiveConversationId(opts.conversationId);
     broadcast({ type: 'ACTIVE_CONVERSATION_UPDATED', conversationId: opts.conversationId });
   }
@@ -1008,7 +1023,13 @@ async function runInlineSelectionPrompt(opts: {
   conversationId?: string;
   prompt: string;
   title: string;
+  continueExisting?: boolean;
 }): Promise<void> {
+  abortInlineRun();
+  const controller = new AbortController();
+  activeInlineController = controller;
+  activeInlineRunId = opts.runId;
+
   const convId = opts.conversationId || createId('conv');
   const sendUpdate = (
     status: 'streaming' | 'done' | 'error',
@@ -1030,9 +1051,10 @@ async function runInlineSelectionPrompt(opts: {
 
   try {
     const settings = await getSettings();
-    const conversation: Conversation = {
+    const existing = opts.continueExisting ? await getConversation(convId) : null;
+    const conversation: Conversation = existing ?? {
       id: convId,
-      title: opts.prompt.replace(/\s+/g, ' ').trim().slice(0, 60) || opts.title || 'Selection',
+      title: opts.title.trim().slice(0, 68) || 'Quick Check',
       createdAt: Date.now(),
       updatedAt: Date.now(),
       mode: 'ask',
@@ -1040,6 +1062,21 @@ async function runInlineSelectionPrompt(opts: {
       uiMessages: [],
       apiContents: [],
     };
+    activeInlineLiveState = { conversation, runId: opts.runId };
+    if (!activeRunInfo) {
+      activeRunInfo = {
+        runId: opts.runId,
+        conversationId: conversation.id,
+        status: 'running',
+        statusText: 'Thinking...',
+      };
+      broadcast({
+        type: 'RUN_STARTED',
+        runId: opts.runId,
+        conversationId: conversation.id,
+        statusText: 'Thinking...',
+      });
+    }
     const streamProvider = createStreamProvider(settings, conversation.id, {
       getWebThreadUrl: () => conversation.webThreadUrl,
       getWebChatMetadata: () => conversation.webChatMetadata,
@@ -1062,6 +1099,15 @@ async function runInlineSelectionPrompt(opts: {
         onTextDelta: (delta) => {
           accumulated += delta;
           sendUpdate('streaming', accumulated);
+          broadcast({
+            type: 'TEXT_DELTA',
+            runId: opts.runId,
+            conversationId: conversation.id,
+            delta,
+          });
+        },
+        onConversationUpdate: (conv) => {
+          broadcast({ type: 'CONVERSATION_UPDATED', conversation: conv });
         },
       },
       {
@@ -1073,19 +1119,35 @@ async function runInlineSelectionPrompt(opts: {
         settings,
         activeTab: null,
         attachedTabs: [],
-        signal: new AbortController().signal,
+        signal: controller.signal,
       }
     );
     const lastModel = [...finalConv.uiMessages].reverse().find((m) => m.role === 'model');
     void syncGeminiWebChatTitleIfNeeded(finalConv, settings);
     const finalText = lastModel?.text || accumulated;
-    if (lastModel?.error && !finalText) {
+    if (controller.signal.aborted) {
+      sendUpdate('done', finalText || 'Stopped.');
+    } else if (lastModel?.error && !finalText) {
       sendUpdate('error', '', lastModel.error);
     } else {
       sendUpdate('done', finalText || 'No response received.');
     }
+    broadcast({ type: 'RUN_COMPLETE', runId: opts.runId, conversation: finalConv });
   } catch (err) {
-    sendUpdate('error', '', err instanceof Error ? err.message : String(err));
+    if (controller.signal.aborted) {
+      sendUpdate('done', 'Stopped.');
+    } else {
+      sendUpdate('error', '', err instanceof Error ? err.message : String(err));
+    }
+  } finally {
+    if (activeInlineRunId === opts.runId) {
+      activeInlineController = null;
+      activeInlineRunId = null;
+      activeInlineLiveState = null;
+    }
+    if (activeRunInfo?.runId === opts.runId) {
+      activeRunInfo = null;
+    }
   }
 }
 
@@ -1279,13 +1341,14 @@ function setupLifecycleListeners(): void {
 
         const inlineRunId = createId('inline');
         const conversationId = createId('conv');
+        const cleanTitle = `${action.charAt(0).toUpperCase()}${action.slice(1)}: ${text.replace(/\s+/g, ' ').slice(0, 48)}`;
         sendResponse({ ok: true, delivered: true, inlineRunId, conversationId });
         void runInlineSelectionPrompt({
           tabId: sender.tab?.id,
           runId: inlineRunId,
           conversationId,
           prompt,
-          title,
+          title: cleanTitle || title,
         });
       })();
       return true;
@@ -1375,8 +1438,113 @@ function setupLifecycleListeners(): void {
           runId: inlineRunId,
           conversationId,
           prompt,
-          title: target.sourceLabel || target.title || 'Quick Check',
+          title: buildQuickCheckTitle(action, target, customQuestion),
         });
+      })();
+      return true;
+    } else if (message.type === 'INLINE_FOLLOWUP') {
+      const conversationId = String(message.conversationId || '').trim();
+      const question = String(message.question || '').trim();
+      if (!conversationId || !question) {
+        sendResponse({ ok: false });
+        return false;
+      }
+      const inlineRunId = createId('inline');
+      sendResponse({ ok: true, inlineRunId, conversationId });
+      void runInlineSelectionPrompt({
+        tabId: sender.tab?.id,
+        runId: inlineRunId,
+        conversationId,
+        prompt: question,
+        title: 'Follow-up',
+        continueExisting: true,
+      });
+      return true;
+    } else if (message.type === 'ABORT_INLINE_RUN') {
+      abortInlineRun(typeof message.runId === 'string' ? message.runId : undefined);
+      sendResponse({ ok: true });
+      return false;
+    } else if (message.type === 'MINIMIZE_TO_QUICK_CARD') {
+      void (async () => {
+        const requestedId =
+          typeof message.conversationId === 'string' && message.conversationId
+            ? message.conversationId
+            : undefined;
+        let conv: Conversation | null = null;
+        const liveState = activeInlineLiveState;
+        if (requestedId && liveState && liveState.conversation.id === requestedId) {
+          conv = liveState.conversation;
+        } else if (requestedId) {
+          conv = await getConversation(requestedId);
+        } else {
+          const all = await listConversations();
+          const resolvedId = await resolveActiveConversationId(all);
+          conv = resolvedId ? all.find((c) => c.id === resolvedId) ?? null : null;
+        }
+
+        if (!conv || conv.uiMessages.length === 0) {
+          broadcast({
+            type: 'ACTION_NOTICE',
+            level: 'info',
+            message: 'Start a chat first before moving to the on-page Quick Card.',
+          });
+          sendResponse({ ok: false });
+          return;
+        }
+
+        const tab = await getTargetTab();
+        if (!tab || tab.restricted) {
+          broadcast({
+            type: 'ACTION_NOTICE',
+            level: 'info',
+            message: 'Switch to a regular webpage tab to show the on-page Quick Card.',
+          });
+          sendResponse({ ok: false });
+          return;
+        }
+
+        const boilerplatePrefixes = [
+          'Fact-check this post.',
+          'Summarize the main point',
+          'Explain this post clearly',
+          'Draft 3 natural',
+          'Regarding this text from',
+          'Explain this clearly:',
+          'Summarize this concisely:',
+          'Translate this into clear',
+          'Rewrite this to be clearer',
+        ];
+        const messages = conv.uiMessages
+          .filter((m, idx) => {
+            if (idx === 0 && m.role === 'user') {
+              return !boilerplatePrefixes.some((p) => m.text.startsWith(p));
+            }
+            return true;
+          })
+          .map((m) => ({
+            role: m.role,
+            text: m.text,
+            error: m.error,
+          }));
+
+        try {
+          await sendToContent(tab.id, {
+            type: 'SHOW_QUICK_CARD_CONVERSATION',
+            conversationId: conv.id,
+            title: conv.title,
+            messages,
+            activeRunId:
+              activeRunInfo?.conversationId === conv.id ? activeRunInfo.runId : undefined,
+          });
+          sendResponse({ ok: true, tabId: tab.id });
+        } catch {
+          broadcast({
+            type: 'ACTION_NOTICE',
+            level: 'error',
+            message: 'Could not open Quick Card on this tab. Refresh the page and try again.',
+          });
+          sendResponse({ ok: false });
+        }
       })();
       return true;
     } else if (message.type === 'RECORDING_STEPS_UPDATED') {

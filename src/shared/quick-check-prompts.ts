@@ -17,6 +17,22 @@ function trimForPrompt(value: string | undefined, maxChars = MAX_POST_TEXT_CHARS
   return `${cleaned.slice(0, maxChars).trimEnd()}...`;
 }
 
+export function buildQuickCheckTitle(
+  action: QuickCheckAction,
+  target: QuickCheckTarget,
+  customQuestion?: string
+): string {
+  const label =
+    action === 'ask' && customQuestion?.trim()
+      ? customQuestion.trim().slice(0, 32)
+      : QUICK_CHECK_ACTION_LABELS[action];
+  const who = (target.handle || target.author || '').trim();
+  const snippet = (target.title || target.text || '').replace(/\s+/g, ' ').trim();
+  const combined = `${label}: ${who ? `${who} - ` : ''}${snippet}`.trim();
+  if (combined.length <= 68) return combined;
+  return `${combined.slice(0, 65).trimEnd()}...`;
+}
+
 export function buildQuickCheckPrompt(
   action: QuickCheckAction,
   target: QuickCheckTarget,

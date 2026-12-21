@@ -7,7 +7,7 @@ import {
   scanQuickCheckTargets,
   setQuickCheckConfig,
 } from '../../src/content/quick-check';
-import { buildQuickCheckPrompt } from '../../src/shared/quick-check-prompts';
+import { buildQuickCheckPrompt, buildQuickCheckTitle } from '../../src/shared/quick-check-prompts';
 import type { QuickCheckTarget } from '../../src/shared/types';
 
 function getShadowRoot(): ShadowRoot {
@@ -40,6 +40,10 @@ describe('quick-check prompt builder', () => {
     expect(full).toContain('Author: Ada Lovelace @ada');
     expect(full).toContain('[Quoted / Embedded post]');
     expect(full).toContain('memory bandwidth limits');
+
+    const title = buildQuickCheckTitle('fact_check', sampleTarget);
+    expect(title).toContain('Fact-check: @ada - Benchmark shows 2x faster inference');
+    expect(title.length).toBeLessThanOrEqual(68);
   });
 });
 
@@ -278,5 +282,40 @@ describe('quick-check content adapters', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('syncs popup toggle with displayMode setting and allows overriding back to inline', async () => {
+    document.documentElement.setAttribute('data-gemini-test-platform', 'x');
+    document.body.innerHTML = `
+      <article data-testid="tweet">
+        <div data-testid="tweetText">Popup sync test tweet</div>
+        <div role="group"><button data-testid="reply">Reply</button></div>
+      </article>
+    `;
+
+    installQuickCheck();
+    setQuickCheckConfig({ displayMode: 'popup' });
+
+    const trigger = document.querySelector('[data-gemini-qc-btn="x"]') as HTMLButtonElement;
+    trigger.click();
+
+    const shadow = getShadowRoot();
+    const toggle = shadow.querySelector('[data-testid="qc-popup-toggle"]') as HTMLButtonElement;
+    expect(toggle.classList.contains('is-active')).toBe(true);
+
+    // Override back to inline for this click
+    toggle.click();
+    expect(toggle.classList.contains('is-active')).toBe(false);
+
+    (shadow.querySelector('[data-testid="qc-action-summarize"]') as HTMLButtonElement).click();
+    await Promise.resolve();
+
+    expect(sendMessageMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'QUICK_CHECK_ACTION',
+        action: 'summarize',
+        displayTarget: 'inline',
+      })
+    );
   });
 });

@@ -62,6 +62,21 @@ export function App() {
       .catch(() => {});
   }, [agent.activeConversationId, agent.activeTab?.windowId, isDetached]);
 
+  const handleMinimizeToQuickCard = useCallback(() => {
+    if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) return;
+    chrome.runtime
+      .sendMessage({
+        type: 'MINIMIZE_TO_QUICK_CARD',
+        conversationId: agent.activeConversationId ?? undefined,
+      })
+      .then((res: { ok?: boolean } | undefined) => {
+        if (res?.ok) {
+          window.close();
+        }
+      })
+      .catch(() => {});
+  }, [agent.activeConversationId]);
+
   useEffect(() => {
     if (agent.recordedDraftSteps && agent.recordedDraftSteps.length > 0) {
       setActiveDrawer('workflows');
@@ -113,6 +128,7 @@ export function App() {
         onNewChat={agent.newChat}
         isDetached={isDetached}
         onToggleDetach={handleToggleDetach}
+        onMinimizeToQuickCard={handleMinimizeToQuickCard}
       />
 
       {activeDrawer === 'chat' && (

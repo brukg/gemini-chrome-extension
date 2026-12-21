@@ -74,13 +74,13 @@ export function ModelSelector({
       : webModel || webSession.currentModel || 'Fast';
 
   return (
-    <div ref={containerRef} className="relative min-w-0">
+    <div ref={containerRef} className="relative min-w-0 max-w-[142px] shrink">
       <button
         type="button"
         data-testid="model-switcher-btn"
         onClick={() => setOpen((v) => !v)}
         title="Switch Gemini model or connection provider"
-        className="max-w-[142px] inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200/80 dark:hover:bg-slate-700 text-[11px] font-semibold text-slate-800 dark:text-slate-100 transition cursor-pointer"
+        className="w-full max-w-full inline-flex items-center gap-1 px-1.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200/80 dark:hover:bg-slate-700 text-[11px] font-semibold text-slate-800 dark:text-slate-100 transition cursor-pointer"
       >
         <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotColor}`} />
         <span className="truncate">{currentLabel}</span>

@@ -1,5 +1,10 @@
 import { QUICK_CHECK_ACTION_LABELS } from '../shared/quick-check-prompts';
-import type { QuickCheckAction, QuickCheckPlatform, QuickCheckTarget } from '../shared/types';
+import type {
+  QuickCheckAction,
+  QuickCheckDisplayMode,
+  QuickCheckPlatform,
+  QuickCheckTarget,
+} from '../shared/types';
 import { OVERLAY_ROOT_ID } from './dom-snapshot';
 import { ensureOverlayRoot } from './overlay';
 import { showInlineAskBox, showInlineResultCard, showInlineToast } from './selection-toolbar';
@@ -23,7 +28,12 @@ let pillEl: HTMLElement | null = null;
 let activeTarget: QuickCheckTarget | null = null;
 let activeAnchorBtn: HTMLElement | null = null;
 let activeHoveredBlock: Element | null = null;
-let forcePopupMode = false;
+let defaultDisplayMode: QuickCheckDisplayMode = 'inline';
+let popupModeOverride: boolean | null = null;
+
+function isPopupModeEffective(): boolean {
+  return popupModeOverride !== null ? popupModeOverride : defaultDisplayMode === 'popup';
+}
 
 const ORDERED_ACTIONS: QuickCheckAction[] = [
   'fact_check',
@@ -252,8 +262,8 @@ function sendQuickCheckAction(
   if (customQuestion) {
     payload.customQuestion = customQuestion;
   }
-  if (forcePopupMode) {
-    payload.displayTarget = 'popup';
+  if (popupModeOverride !== null || defaultDisplayMode === 'popup') {
+    payload.displayTarget = isPopupModeEffective() ? 'popup' : 'inline';
   }
 
   void chrome.runtime
@@ -328,8 +338,8 @@ function ensurePopover(): HTMLElement {
   popupToggle.title = 'Open result in a detached popup window';
   popupToggle.addEventListener('click', (e) => {
     e.stopPropagation();
-    forcePopupMode = !forcePopupMode;
-    popupToggle.classList.toggle('is-active', forcePopupMode);
+    popupModeOverride = !isPopupModeEffective();
+    popupToggle.classList.toggle('is-active', isPopupModeEffective());
   });
   header.appendChild(popupToggle);
 
@@ -388,7 +398,7 @@ function openPopoverForTarget(target: QuickCheckTarget, anchor: HTMLElement): vo
 
   const popupToggle = pop.querySelector('[data-testid="qc-popup-toggle"]');
   if (popupToggle) {
-    popupToggle.classList.toggle('is-active', forcePopupMode);
+    popupToggle.classList.toggle('is-active', isPopupModeEffective());
   }
 
   pop.style.display = 'flex';
@@ -947,12 +957,17 @@ function handleScroll(): void {
 export function setQuickCheckConfig(config: {
   enabled?: boolean;
   universalEnabled?: boolean;
+  displayMode?: QuickCheckDisplayMode;
 }): void {
   if (typeof config.enabled === 'boolean') {
     quickCheckEnabled = config.enabled;
   }
   if (typeof config.universalEnabled === 'boolean') {
     universalEnabled = config.universalEnabled;
+  }
+  if (config.displayMode === 'inline' || config.displayMode === 'popup') {
+    defaultDisplayMode = config.displayMode;
+    popupModeOverride = null;
   }
 
   if (!quickCheckEnabled) {
@@ -1013,7 +1028,8 @@ export function __resetQuickCheckForTests(): void {
   activeTarget = null;
   activeAnchorBtn = null;
   activeHoveredBlock = null;
-  forcePopupMode = false;
+  defaultDisplayMode = 'inline';
+  popupModeOverride = null;
   quickCheckEnabled = true;
   universalEnabled = true;
   if (installed) {

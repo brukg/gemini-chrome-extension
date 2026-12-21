@@ -3,6 +3,7 @@ import { OVERLAY_ROOT_ID } from '../../src/content/dom-snapshot';
 import {
   installSelectionToolbar,
   resetSelectionToolbarForTest,
+  showQuickCardConversation,
   updateSelectionInlineResult,
   type SelectionToolbarAction,
 } from '../../src/content/selection-toolbar';
@@ -229,6 +230,89 @@ describe('floating selection toolbar (all 5 buttons)', () => {
       '[data-testid="gemini-selection-close"]'
     ) as HTMLButtonElement;
     closeBtn.click();
+    expect(card.style.display).toBe('none');
+  });
+
+  it('renders sanitized Markdown, copies code blocks, sends follow-ups, stops streaming, expands, and closes on Escape', async () => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: vi.fn().mockResolvedValue(undefined) },
+    });
+    sendMessageMock.mockImplementation(async (msg: { type: string }) => {
+      if (msg.type === 'INLINE_FOLLOWUP') {
+        return { ok: true, inlineRunId: 'followup_2', conversationId: 'conv_md_1' };
+      }
+      return { ok: true };
+    });
+
+    showQuickCardConversation({
+      conversationId: 'conv_md_1',
+      title: 'Fact-check: @ada',
+      messages: [
+        {
+          role: 'model',
+          text: '**Verdict:** Verified\n\n- Point one\n\n```js\nconsole.log(42)\n```\n\n[Source](https://example.com)',
+        },
+      ],
+    });
+
+    const host = document.getElementById(OVERLAY_ROOT_ID);
+    const card = host?.shadowRoot?.querySelector(
+      '[data-testid="gemini-selection-result"]'
+    ) as HTMLElement;
+    const body = host?.shadowRoot?.querySelector(
+      '[data-testid="gemini-selection-result-body"]'
+    ) as HTMLElement;
+
+    expect(card.style.display).toBe('flex');
+    expect(body.querySelector('strong')?.textContent).toBe('Verdict:');
+    expect(body.querySelector('li')?.textContent).toBe('Point one');
+    expect(body.querySelector('a')?.getAttribute('href')).toBe('https://example.com');
+    expect(body.querySelector('a')?.getAttribute('target')).toBe('_blank');
+
+    const codeCopyBtn = body.querySelector('.gemini-code-copy') as HTMLButtonElement;
+    expect(codeCopyBtn).toBeTruthy();
+    codeCopyBtn.click();
+    await Promise.resolve();
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith('console.log(42)');
+
+    // Expand toggle
+    const expandBtn = host?.shadowRoot?.querySelector(
+      '[data-testid="gemini-selection-expand"]'
+    ) as HTMLButtonElement;
+    expandBtn.click();
+    expect(card.classList.contains('is-expanded')).toBe(true);
+    expect(expandBtn.textContent).toBe('Compact');
+
+    // Follow-up submission -> shows Stop button while streaming
+    const input = host?.shadowRoot?.querySelector(
+      '[data-testid="gemini-inline-followup-input"]'
+    ) as HTMLInputElement;
+    const sendBtn = host?.shadowRoot?.querySelector(
+      '[data-testid="gemini-inline-followup-send"]'
+    ) as HTMLButtonElement;
+    input.value = 'Give one takeaway';
+    sendBtn.click();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(sendMessageMock).toHaveBeenCalledWith({
+      type: 'INLINE_FOLLOWUP',
+      conversationId: 'conv_md_1',
+      question: 'Give one takeaway',
+    });
+    expect(body.querySelector('.sel-turn-user')?.textContent).toBe('Give one takeaway');
+    expect(sendBtn.getAttribute('data-testid')).toBe('gemini-inline-stop');
+
+    // Stop streaming sends ABORT_INLINE_RUN
+    sendBtn.click();
+    expect(sendMessageMock).toHaveBeenCalledWith({
+      type: 'ABORT_INLINE_RUN',
+      runId: 'followup_2',
+    });
+
+    // Escape closes the card
+    document.dispatchEvent(new KeyboardEvent('keyup', { key: 'Escape', bubbles: true }));
     expect(card.style.display).toBe('none');
   });
 });

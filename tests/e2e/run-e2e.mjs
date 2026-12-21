@@ -268,7 +268,9 @@ function startMockServer() {
       let thoughtText = '';
 
       if (prompt.includes('Fact-check this post.')) {
-        replyText = 'Fact-check verdict: Claim verified with context.';
+        replyText = '**Fact-check verdict:** Claim verified with context.\n- Grid battery costs fell.\n- Peak prices dropped 35%.';
+      } else if (prompt.includes('Give me one key takeaway')) {
+        replyText = '**Follow-up:** Storage lowers evening price spikes.';
       } else if (prompt.includes('[Source: LinkedIn post]')) {
         replyText = 'LinkedIn takeaways: Key product milestone.';
       } else if (prompt.includes('Explain this clearly:')) {
@@ -855,7 +857,40 @@ async function run() {
       () => {
         const host = document.getElementById('gemini-chrome-overlay-root');
         const body = host?.shadowRoot?.querySelector('[data-testid="gemini-selection-result-body"]');
-        return body && body.textContent && body.textContent.includes('Fact-check verdict: Claim verified with context.');
+        return Boolean(
+          body &&
+            body.querySelector('strong')?.textContent?.includes('Fact-check verdict:') &&
+            body.querySelectorAll('li').length === 2 &&
+            !body.textContent.includes('**')
+        );
+      },
+      null,
+      { timeout: 15000 }
+    );
+
+    // Send a follow-up question directly inside the on-page Quick Chat card
+    await xPage.evaluate(() => {
+      const host = document.getElementById('gemini-chrome-overlay-root');
+      const input = host?.shadowRoot?.querySelector('[data-testid="gemini-inline-followup-input"]');
+      input.value = 'Give me one key takeaway';
+    });
+    const followupCoords = await xPage.evaluate(() => {
+      const host = document.getElementById('gemini-chrome-overlay-root');
+      const btn = host?.shadowRoot?.querySelector('[data-testid="gemini-inline-followup-send"]');
+      const r = btn.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    });
+    await xPage.mouse.click(followupCoords.x, followupCoords.y);
+    await xPage.waitForFunction(
+      () => {
+        const host = document.getElementById('gemini-chrome-overlay-root');
+        const body = host?.shadowRoot?.querySelector('[data-testid="gemini-selection-result-body"]');
+        return Boolean(
+          body &&
+            body.textContent &&
+            body.textContent.includes('Storage lowers evening price spikes.') &&
+            body.querySelector('.sel-turn-user')?.textContent === 'Give me one key takeaway'
+        );
       },
       null,
       { timeout: 15000 }
@@ -873,11 +908,47 @@ async function run() {
     const detachedPopup = await popupPromise;
     await detachedPopup.waitForLoadState('domcontentloaded');
     await detachedPopup.waitForSelector('[data-testid="attach-panel-btn"]', { timeout: 10000 });
+    await detachedPopup.waitForSelector('[data-testid="minimize-quick-card-btn"]', { timeout: 10000 });
     await detachedPopup.waitForFunction(
-      () => document.body.innerText.includes('Fact-check verdict: Claim verified with context.'),
+      () =>
+        document.body.innerText.includes('Claim verified with context.') &&
+        document.body.innerText.includes('Storage lowers evening price spikes.'),
       null,
       { timeout: 10000 }
     );
+
+    // Minimize back from Detached Popup -> On-Page Quick Chat card on X tab
+    await xPage.bringToFront();
+    await detachedPopup.click('[data-testid="minimize-quick-card-btn"]');
+    await xPage.waitForFunction(
+      () => {
+        const host = document.getElementById('gemini-chrome-overlay-root');
+        const card = host?.shadowRoot?.querySelector('[data-testid="gemini-selection-result"]');
+        const body = host?.shadowRoot?.querySelector('[data-testid="gemini-selection-result-body"]');
+        return Boolean(
+          card &&
+            getComputedStyle(card).display === 'flex' &&
+            body &&
+            body.textContent &&
+            body.textContent.includes('Storage lowers evening price spikes.')
+        );
+      },
+      null,
+      { timeout: 10000 }
+    );
+
+    // Re-open detached popup via Pop out so LinkedIn streams into it
+    const popupPromise2 = context.waitForEvent('page', { timeout: 10000 });
+    const popoutCoords2 = await xPage.evaluate(() => {
+      const host = document.getElementById('gemini-chrome-overlay-root');
+      const btn = host?.shadowRoot?.querySelector('[data-testid="gemini-selection-popout"]');
+      const r = btn.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    });
+    await xPage.mouse.click(popoutCoords2.x, popoutCoords2.y);
+    const detachedPopup2 = await popupPromise2;
+    await detachedPopup2.waitForLoadState('domcontentloaded');
+    await detachedPopup2.waitForSelector('[data-testid="attach-panel-btn"]', { timeout: 10000 });
 
     // LinkedIn post Check -> streams into the open Detached Popup window
     const liPage = await context.newPage();
@@ -891,12 +962,12 @@ async function run() {
       return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
     });
     await liPage.mouse.click(liSumCoords.x, liSumCoords.y);
-    await detachedPopup.waitForFunction(
+    await detachedPopup2.waitForFunction(
       () => document.body.innerText.includes('LinkedIn takeaways: Key product milestone.'),
       null,
       { timeout: 15000 }
     );
-    await detachedPopup.close();
+    await detachedPopup2.close();
 
     // Universal hover pill on generic /fixture <article>
     await fixturePage.bringToFront();

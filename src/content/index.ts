@@ -19,6 +19,7 @@ import { startWorkflowRecording, stopWorkflowRecording } from './recorder';
 import {
   installSelectionToolbar,
   setSelectionToolbarEnabled,
+  showQuickCardConversation,
   updateSelectionInlineResult,
 } from './selection-toolbar';
 import { extractYouTubeTranscript, seekYouTubeVideo } from './youtube-extractor';
@@ -142,11 +143,20 @@ async function handleContentRequest(req: ContentRequest): Promise<ContentRespons
         setQuickCheckConfig({
           enabled: req.enabled,
           universalEnabled: req.universalEnabled,
+          displayMode: req.displayMode,
         });
         return {
           ok: true,
           data: { enabled: req.enabled, universalEnabled: req.universalEnabled },
         };
+      case 'SHOW_QUICK_CARD_CONVERSATION':
+        showQuickCardConversation({
+          conversationId: req.conversationId,
+          title: req.title,
+          messages: req.messages,
+          activeRunId: req.activeRunId,
+        });
+        return { ok: true, data: { shown: true } };
       case 'SELECTION_INLINE_UPDATE':
         updateSelectionInlineResult(req);
         return { ok: true, data: { updated: true } };
@@ -176,6 +186,7 @@ if (!window.__GEMINI_CHROME_EXT_LOADED__) {
               floatingSelectionToolbar?: boolean;
               quickCheckButtons?: boolean;
               universalQuickCheck?: boolean;
+              quickCheckDisplayMode?: 'inline' | 'popup';
             }
           | undefined;
         if (s && typeof s.floatingSelectionToolbar === 'boolean') {
@@ -185,6 +196,7 @@ if (!window.__GEMINI_CHROME_EXT_LOADED__) {
           setQuickCheckConfig({
             enabled: s.quickCheckButtons,
             universalEnabled: s.universalQuickCheck,
+            displayMode: s.quickCheckDisplayMode,
           });
         }
       })
@@ -196,6 +208,7 @@ if (!window.__GEMINI_CHROME_EXT_LOADED__) {
           floatingSelectionToolbar?: boolean;
           quickCheckButtons?: boolean;
           universalQuickCheck?: boolean;
+          quickCheckDisplayMode?: 'inline' | 'popup';
         };
         if (typeof s.floatingSelectionToolbar === 'boolean') {
           setSelectionToolbarEnabled(s.floatingSelectionToolbar);
@@ -203,6 +216,7 @@ if (!window.__GEMINI_CHROME_EXT_LOADED__) {
         setQuickCheckConfig({
           enabled: s.quickCheckButtons,
           universalEnabled: s.universalQuickCheck,
+          displayMode: s.quickCheckDisplayMode,
         });
       }
     });

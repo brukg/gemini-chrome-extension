@@ -473,7 +473,19 @@ export type ContentRequest =
   | { type: 'GET_YOUTUBE_TRANSCRIPT' }
   | { type: 'SEEK_YOUTUBE'; seconds: number }
   | { type: 'SET_SELECTION_TOOLBAR'; enabled: boolean }
-  | { type: 'SET_QUICK_CHECK_CONFIG'; enabled: boolean; universalEnabled: boolean }
+  | {
+      type: 'SET_QUICK_CHECK_CONFIG';
+      enabled: boolean;
+      universalEnabled: boolean;
+      displayMode?: QuickCheckDisplayMode;
+    }
+  | {
+      type: 'SHOW_QUICK_CARD_CONVERSATION';
+      conversationId: string;
+      title: string;
+      messages: Array<{ role: 'user' | 'model'; text: string; error?: string }>;
+      activeRunId?: string;
+    }
   | {
       type: 'SELECTION_INLINE_UPDATE';
       runId: string;

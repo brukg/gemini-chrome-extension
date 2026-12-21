@@ -1,4 +1,4 @@
-import { Clock, History, PanelRight, PictureInPicture2, Plus, Settings, Workflow } from 'lucide-react';
+import { Clock, History, Minimize2, PanelRight, PictureInPicture2, Plus, Settings, Workflow } from 'lucide-react';
 import type {
   AgentMode,
   AuthProvider,
@@ -32,6 +32,7 @@ interface HeaderProps {
   onNewChat: () => void;
   isDetached?: boolean;
   onToggleDetach?: () => void;
+  onMinimizeToQuickCard?: () => void;
 }
 
 export function Header({
@@ -54,10 +55,11 @@ export function Header({
   onNewChat,
   isDetached = false,
   onToggleDetach,
+  onMinimizeToQuickCard,
 }: HeaderProps) {
   return (
-    <header className="h-12 shrink-0 px-2.5 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between gap-1.5">
-      <div className="flex items-center gap-1.5 min-w-0">
+    <header className="h-12 shrink-0 px-2 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between gap-1">
+      <div className="flex items-center gap-1 min-w-0 flex-1">
         <button
           type="button"
           onClick={() => onSelectDrawer('chat')}
@@ -91,7 +93,7 @@ export function Header({
           <button
             type="button"
             onClick={() => onModeChange('ask')}
-            className={`px-2 py-0.5 text-[11px] font-semibold rounded-md transition cursor-pointer ${
+            className={`px-1.5 py-0.5 text-[11px] font-semibold rounded-md transition cursor-pointer ${
               mode === 'ask'
                 ? 'bg-white dark:bg-slate-700 text-blue-600 dark:text-blue-300 shadow-xs'
                 : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
@@ -102,7 +104,7 @@ export function Header({
           <button
             type="button"
             onClick={() => onModeChange('agent')}
-            className={`px-2 py-0.5 text-[11px] font-semibold rounded-md transition cursor-pointer ${
+            className={`px-1.5 py-0.5 text-[11px] font-semibold rounded-md transition cursor-pointer ${
               mode === 'agent'
                 ? 'bg-white dark:bg-slate-700 text-indigo-600 dark:text-indigo-300 shadow-xs'
                 : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
@@ -122,7 +124,7 @@ export function Header({
           }}
           title="New Chat"
           aria-label="New Chat"
-          className="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
+          className="p-1 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
         >
           <Plus className="w-4 h-4" />
         </button>
@@ -132,7 +134,7 @@ export function Header({
           onClick={() => onSelectDrawer(activeDrawer === 'history' ? 'chat' : 'history')}
           title="Chat History"
           aria-label="Chat History"
-          className={`p-1.5 rounded-lg transition cursor-pointer ${
+          className={`p-1 rounded-lg transition cursor-pointer ${
             activeDrawer === 'history'
               ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400'
               : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -146,7 +148,7 @@ export function Header({
           onClick={() => onSelectDrawer(activeDrawer === 'workflows' ? 'chat' : 'workflows')}
           title="Workflows & Shortcuts"
           aria-label="Workflows & Shortcuts"
-          className={`p-1.5 rounded-lg transition cursor-pointer ${
+          className={`p-1 rounded-lg transition cursor-pointer ${
             activeDrawer === 'workflows'
               ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400'
               : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -160,7 +162,7 @@ export function Header({
           onClick={() => onSelectDrawer(activeDrawer === 'schedules' ? 'chat' : 'schedules')}
           title="Scheduled Tasks"
           aria-label="Scheduled Tasks"
-          className={`p-1.5 rounded-lg transition cursor-pointer ${
+          className={`p-1 rounded-lg transition cursor-pointer ${
             activeDrawer === 'schedules'
               ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400'
               : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -169,6 +171,19 @@ export function Header({
           <Clock className="w-4 h-4" />
         </button>
 
+        {onMinimizeToQuickCard && (
+          <button
+            type="button"
+            data-testid="minimize-quick-card-btn"
+            onClick={onMinimizeToQuickCard}
+            title="Move to On-Page Quick Card"
+            aria-label="Move to On-Page Quick Card"
+            className="p-1 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
+          >
+            <Minimize2 className="w-4 h-4" />
+          </button>
+        )}
+
         {onToggleDetach && (
           <button
             type="button"
@@ -176,7 +191,7 @@ export function Header({
             onClick={onToggleDetach}
             title={isDetached ? 'Attach to Side Panel' : 'Detach to Popup Window'}
             aria-label={isDetached ? 'Attach to Side Panel' : 'Detach to Popup Window'}
-            className="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
+            className="p-1 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
           >
             {isDetached ? (
               <PanelRight className="w-4 h-4" />
@@ -191,7 +206,7 @@ export function Header({
           onClick={() => onSelectDrawer(activeDrawer === 'settings' ? 'chat' : 'settings')}
           title="Settings"
           aria-label="Settings"
-          className={`p-1.5 rounded-lg transition cursor-pointer ${
+          className={`p-1 rounded-lg transition cursor-pointer ${
             activeDrawer === 'settings'
               ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400'
               : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'

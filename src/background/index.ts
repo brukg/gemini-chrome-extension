@@ -13,7 +13,6 @@ import { mergeModels, CURATED_MODELS } from '../shared/models';
 import {
   buildQuickCheckPrompt,
   buildQuickCheckTitle,
-  QUICK_CHECK_ACTION_LABELS,
 } from '../shared/quick-check-prompts';
 import { isRestrictedUrl } from '../shared/safety';
 import {
@@ -85,17 +84,6 @@ let activeRunController: AbortController | null = null;
 let activeRunInfo: ActiveRunInfo | null = null;
 let activeOverlayTabId: number | undefined;
 let detachedPopupWindowId: number | null = null;
-let activeInlineController: AbortController | null = null;
-let activeInlineRunId: string | null = null;
-let activeInlineLiveState: { conversation: Conversation; runId: string } | null = null;
-
-function abortInlineRun(runId?: string): void {
-  if (activeInlineController && (!runId || activeInlineRunId === runId)) {
-    activeInlineController.abort();
-    activeInlineController = null;
-    activeInlineRunId = null;
-  }
-}
 
 let pendingApprovalState: {
   approval: PendingApproval;
@@ -211,9 +199,6 @@ async function openOrFocusDetachedPopup(opts?: {
   conversationId?: string;
 }): Promise<{ ok: boolean; windowId?: number }> {
   if (opts?.conversationId) {
-    if (activeInlineLiveState?.conversation.id === opts.conversationId) {
-      await saveConversation(activeInlineLiveState.conversation);
-    }
     await setActiveConversationId(opts.conversationId);
     broadcast({ type: 'ACTIVE_CONVERSATION_UPDATED', conversationId: opts.conversationId });
   }
@@ -402,7 +387,7 @@ async function handleSendMessage(msg: Extract<PanelToBackgroundMessage, { type: 
   if (!conversation) {
     conversation = {
       id: msg.conversationId || createId('conv'),
-      title: msg.text.trim().slice(0, 60) || 'New Chat',
+      title: msg.title?.trim().slice(0, 68) || msg.text.trim().slice(0, 60) || 'New Chat',
       createdAt: Date.now(),
       updatedAt: Date.now(),
       mode: msg.mode,
@@ -1028,140 +1013,6 @@ async function handlePanelMessage(
   }
 }
 
-async function runInlineSelectionPrompt(opts: {
-  tabId?: number;
-  runId: string;
-  conversationId?: string;
-  prompt: string;
-  title: string;
-  continueExisting?: boolean;
-}): Promise<void> {
-  abortInlineRun();
-  const controller = new AbortController();
-  activeInlineController = controller;
-  activeInlineRunId = opts.runId;
-
-  const convId = opts.conversationId || createId('conv');
-  const sendUpdate = (
-    status: 'streaming' | 'done' | 'error',
-    text: string,
-    error?: string
-  ) => {
-    if (typeof opts.tabId !== 'number') return;
-    void chrome.tabs
-      .sendMessage(opts.tabId, {
-        type: 'SELECTION_INLINE_UPDATE',
-        runId: opts.runId,
-        conversationId: convId,
-        status,
-        text,
-        error,
-      })
-      .catch(() => {});
-  };
-
-  try {
-    const settings = await getSettings();
-    const existing = opts.continueExisting ? await getConversation(convId) : null;
-    const conversation: Conversation = existing ?? {
-      id: convId,
-      title: opts.title.trim().slice(0, 68) || 'Quick Check',
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-      mode: 'ask',
-      model: settings.model,
-      uiMessages: [],
-      apiContents: [],
-    };
-    activeInlineLiveState = { conversation, runId: opts.runId };
-    if (!activeRunInfo) {
-      activeRunInfo = {
-        runId: opts.runId,
-        conversationId: conversation.id,
-        status: 'running',
-        statusText: 'Thinking...',
-      };
-      broadcast({
-        type: 'RUN_STARTED',
-        runId: opts.runId,
-        conversationId: conversation.id,
-        statusText: 'Thinking...',
-      });
-    }
-    const streamProvider = createStreamProvider(settings, conversation.id, {
-      getWebThreadUrl: () => conversation.webThreadUrl,
-      getWebChatMetadata: () => conversation.webChatMetadata,
-      webModel: settings.webModel,
-    });
-    let accumulated = '';
-    const finalConv = await runAgentTurn(
-      {
-        streamGenerate: streamProvider,
-        executeTool: async () => ({
-          ok: false,
-          risk: 'read',
-          error: 'Tools are disabled in inline selection mode.',
-        }),
-        setOverlay: async () => {},
-        saveConversation: async (conv) => {
-          const list = await saveConversation(conv);
-          broadcast({ type: 'CONVERSATIONS_UPDATED', conversations: list });
-        },
-        onTextDelta: (delta) => {
-          accumulated += delta;
-          sendUpdate('streaming', accumulated);
-          broadcast({
-            type: 'TEXT_DELTA',
-            runId: opts.runId,
-            conversationId: conversation.id,
-            delta,
-          });
-        },
-        onConversationUpdate: (conv) => {
-          broadcast({ type: 'CONVERSATION_UPDATED', conversation: conv });
-        },
-      },
-      {
-        conversation,
-        userText: opts.prompt,
-        attachments: [],
-        mode: 'ask',
-        model: settings.model,
-        settings,
-        activeTab: null,
-        attachedTabs: [],
-        signal: controller.signal,
-      }
-    );
-    const lastModel = [...finalConv.uiMessages].reverse().find((m) => m.role === 'model');
-    void syncGeminiWebChatTitleIfNeeded(finalConv, settings);
-    const finalText = lastModel?.text || accumulated;
-    if (controller.signal.aborted) {
-      sendUpdate('done', finalText || 'Stopped.');
-    } else if (lastModel?.error && !finalText) {
-      sendUpdate('error', '', lastModel.error);
-    } else {
-      sendUpdate('done', finalText || 'No response received.');
-    }
-    broadcast({ type: 'RUN_COMPLETE', runId: opts.runId, conversation: finalConv });
-  } catch (err) {
-    if (controller.signal.aborted) {
-      sendUpdate('done', 'Stopped.');
-    } else {
-      sendUpdate('error', '', err instanceof Error ? err.message : String(err));
-    }
-  } finally {
-    if (activeInlineRunId === opts.runId) {
-      activeInlineController = null;
-      activeInlineRunId = null;
-      activeInlineLiveState = null;
-    }
-    if (activeRunInfo?.runId === opts.runId) {
-      activeRunInfo = null;
-    }
-  }
-}
-
 function setupLifecycleListeners(): void {
   installCdpListeners();
   void ensureGeminiDnrRules();
@@ -1326,41 +1177,22 @@ function setupLifecycleListeners(): void {
           autoSend = true;
         }
 
+        const cleanTitle = `${action.charAt(0).toUpperCase()}${action.slice(1)}: ${text.replace(/\s+/g, ' ').slice(0, 48)}`;
+        await setQueuedAction({
+          id: createId('queue'),
+          prompt,
+          title: cleanTitle || title || undefined,
+          autoSend,
+          startNewChat: true,
+          mode: 'ask',
+          createdAt: Date.now(),
+        });
+
         if (connectedPorts.size > 0) {
-          await setQueuedAction({
-            id: createId('queue'),
-            prompt,
-            autoSend,
-            mode: 'ask',
-            createdAt: Date.now(),
-          });
           sendResponse({ ok: true, delivered: true, queued: true });
           return;
         }
-
-        if (action === 'ask' && !customQuestion) {
-          await setQueuedAction({
-            id: createId('queue'),
-            prompt,
-            autoSend: false,
-            mode: 'ask',
-            createdAt: Date.now(),
-          });
-          sendResponse({ ok: true, delivered: false, queued: true, inlineAsk: true });
-          return;
-        }
-
-        const inlineRunId = createId('inline');
-        const conversationId = createId('conv');
-        const cleanTitle = `${action.charAt(0).toUpperCase()}${action.slice(1)}: ${text.replace(/\s+/g, ' ').slice(0, 48)}`;
-        sendResponse({ ok: true, delivered: true, inlineRunId, conversationId });
-        void runInlineSelectionPrompt({
-          tabId: sender.tab?.id,
-          runId: inlineRunId,
-          conversationId,
-          prompt,
-          title: cleanTitle || title,
-        });
+        sendResponse({ ok: true, delivered: true, openEmbedded: true });
       })();
       return true;
     } else if (message.type === 'OPEN_DETACHED_POPUP') {
@@ -1370,6 +1202,13 @@ function setupLifecycleListeners(): void {
           : undefined;
       void openOrFocusDetachedPopup({ conversationId }).then(sendResponse);
       return true;
+    } else if (message.type === 'CLOSE_EMBEDDED_PANEL') {
+      const tabId = sender.tab?.id;
+      if (typeof tabId === 'number') {
+        void sendToContent(tabId, { type: 'HIDE_EMBEDDED_PANEL' }).catch(() => {});
+      }
+      sendResponse({ ok: true });
+      return false;
     } else if (message.type === 'QUICK_CHECK_ACTION') {
       const action = String(message.action || 'explain') as QuickCheckAction;
       const target = message.target as QuickCheckTarget | undefined;
@@ -1387,120 +1226,45 @@ function setupLifecycleListeners(): void {
       void (async () => {
         const settings = await getSettings();
         const prompt = buildQuickCheckPrompt(action, target, customQuestion);
+        const chatTitle = buildQuickCheckTitle(action, target, customQuestion);
+        const autoSend = action !== 'ask' || Boolean(customQuestion);
         const preferPopup =
           displayTarget === 'popup' ||
           (displayTarget !== 'inline' && settings.quickCheckDisplayMode === 'popup');
 
-        if (action === 'ask' && !customQuestion) {
-          if (connectedPorts.size > 0 || preferPopup) {
-            await setQueuedAction({
-              id: createId('queue'),
-              prompt,
-              autoSend: false,
-              mode: 'ask',
-              createdAt: Date.now(),
-            });
-            if (preferPopup && connectedPorts.size === 0) {
-              await openOrFocusDetachedPopup();
-            }
-            sendResponse({ ok: true, delivered: true, queued: true, openedPopup: preferPopup });
-            return;
-          }
-          sendResponse({ ok: true, delivered: false, inlineAsk: true });
-          return;
-        }
+        await setQueuedAction({
+          id: createId('queue'),
+          prompt,
+          title: chatTitle,
+          autoSend,
+          startNewChat: true,
+          mode: 'ask',
+          createdAt: Date.now(),
+        });
 
         if (preferPopup) {
-          await setQueuedAction({
-            id: createId('queue'),
-            prompt,
-            autoSend: true,
-            mode: 'ask',
-            createdAt: Date.now(),
-          });
           await openOrFocusDetachedPopup();
           sendResponse({ ok: true, delivered: true, openedPopup: true });
           return;
         }
 
         if (connectedPorts.size > 0) {
-          await setQueuedAction({
-            id: createId('queue'),
-            prompt,
-            autoSend: true,
-            mode: 'ask',
-            createdAt: Date.now(),
-          });
           sendResponse({ ok: true, delivered: true, queued: true });
           return;
         }
 
-        const inlineRunId = createId('inline');
-        const conversationId = createId('conv');
-        sendResponse({
-          ok: true,
-          delivered: true,
-          inlineRunId,
-          conversationId,
-          title: QUICK_CHECK_ACTION_LABELS[action] || 'Quick Check',
-        });
-        void runInlineSelectionPrompt({
-          tabId: sender.tab?.id,
-          runId: inlineRunId,
-          conversationId,
-          prompt,
-          title: buildQuickCheckTitle(action, target, customQuestion),
-        });
+        sendResponse({ ok: true, delivered: true, openEmbedded: true });
       })();
       return true;
-    } else if (message.type === 'INLINE_FOLLOWUP') {
-      const conversationId = String(message.conversationId || '').trim();
-      const question = String(message.question || '').trim();
-      if (!conversationId || !question) {
-        sendResponse({ ok: false });
-        return false;
-      }
-      const inlineRunId = createId('inline');
-      sendResponse({ ok: true, inlineRunId, conversationId });
-      void runInlineSelectionPrompt({
-        tabId: sender.tab?.id,
-        runId: inlineRunId,
-        conversationId,
-        prompt: question,
-        title: 'Follow-up',
-        continueExisting: true,
-      });
-      return true;
-    } else if (message.type === 'ABORT_INLINE_RUN') {
-      abortInlineRun(typeof message.runId === 'string' ? message.runId : undefined);
-      sendResponse({ ok: true });
-      return false;
     } else if (message.type === 'MINIMIZE_TO_QUICK_CARD') {
       void (async () => {
         const requestedId =
           typeof message.conversationId === 'string' && message.conversationId
             ? message.conversationId
             : undefined;
-        let conv: Conversation | null = null;
-        const liveState = activeInlineLiveState;
-        if (requestedId && liveState && liveState.conversation.id === requestedId) {
-          conv = liveState.conversation;
-        } else if (requestedId) {
-          conv = await getConversation(requestedId);
-        } else {
-          const all = await listConversations();
-          const resolvedId = await resolveActiveConversationId(all);
-          conv = resolvedId ? all.find((c) => c.id === resolvedId) ?? null : null;
-        }
-
-        if (!conv || conv.uiMessages.length === 0) {
-          broadcast({
-            type: 'ACTION_NOTICE',
-            level: 'info',
-            message: 'Start a chat first before moving to the on-page Quick Card.',
-          });
-          sendResponse({ ok: false });
-          return;
+        if (requestedId) {
+          await setActiveConversationId(requestedId);
+          broadcast({ type: 'ACTIVE_CONVERSATION_UPDATED', conversationId: requestedId });
         }
 
         const tab = await getTargetTab();
@@ -1508,45 +1272,14 @@ function setupLifecycleListeners(): void {
           broadcast({
             type: 'ACTION_NOTICE',
             level: 'info',
-            message: 'Switch to a regular webpage tab to show the on-page Quick Card.',
+            message: 'Switch to a regular webpage tab to show the floating Side Panel box.',
           });
           sendResponse({ ok: false });
           return;
         }
 
-        const boilerplatePrefixes = [
-          'Fact-check this post.',
-          'Summarize the main point',
-          'Explain this post clearly',
-          'Draft 3 natural',
-          'Regarding this text from',
-          'Explain this clearly:',
-          'Summarize this concisely:',
-          'Translate this into clear',
-          'Rewrite this to be clearer',
-        ];
-        const messages = conv.uiMessages
-          .filter((m, idx) => {
-            if (idx === 0 && m.role === 'user') {
-              return !boilerplatePrefixes.some((p) => m.text.startsWith(p));
-            }
-            return true;
-          })
-          .map((m) => ({
-            role: m.role,
-            text: m.text,
-            error: m.error,
-          }));
-
         try {
-          await sendToContent(tab.id, {
-            type: 'SHOW_QUICK_CARD_CONVERSATION',
-            conversationId: conv.id,
-            title: conv.title,
-            messages,
-            activeRunId:
-              activeRunInfo?.conversationId === conv.id ? activeRunInfo.runId : undefined,
-          });
+          await sendToContent(tab.id, { type: 'OPEN_EMBEDDED_PANEL' });
           if (typeof tab.windowId === 'number' && tab.windowId > 0) {
             await chrome.windows?.update?.(tab.windowId, { focused: true }).catch(() => {});
           }
@@ -1555,7 +1288,7 @@ function setupLifecycleListeners(): void {
           broadcast({
             type: 'ACTION_NOTICE',
             level: 'error',
-            message: 'Could not open Quick Card on this tab. Refresh the page and try again.',
+            message: 'Could not open floating box on this tab. Refresh the page and try again.',
           });
           sendResponse({ ok: false });
         }

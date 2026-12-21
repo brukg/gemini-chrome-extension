@@ -60,9 +60,7 @@ describe('quick-check content adapters', () => {
         return {
           ok: true,
           delivered: true,
-          inlineRunId: 'run_qc_1',
-          conversationId: 'conv_qc_1',
-          title: 'Fact-check',
+          openEmbedded: true,
         };
       }
       if (msg.type === 'OPEN_DETACHED_POPUP') {
@@ -74,6 +72,7 @@ describe('quick-check content adapters', () => {
     vi.stubGlobal('chrome', {
       runtime: {
         sendMessage: sendMessageMock,
+        getURL: (p: string) => `chrome-extension://test-ext-id/${p}`,
       },
     });
   });
@@ -127,16 +126,11 @@ describe('quick-check content adapters', () => {
       })
     );
 
-    const card = shadow.querySelector('[data-testid="gemini-selection-result"]') as HTMLElement;
-    expect(card.style.display).toBe('flex');
-
-    (shadow.querySelector('[data-testid="gemini-selection-popout"]') as HTMLButtonElement).click();
-    await Promise.resolve();
-
-    expect(sendMessageMock).toHaveBeenCalledWith({
-      type: 'OPEN_DETACHED_POPUP',
-      conversationId: 'conv_qc_1',
-    });
+    const shell = shadow.querySelector('[data-testid="gemini-embedded-panel"]') as HTMLElement;
+    const iframe = shadow.querySelector('[data-testid="gemini-embedded-iframe"]') as HTMLIFrameElement;
+    expect(shell.style.display).toBe('flex');
+    expect(iframe).not.toBeNull();
+    expect(iframe.src).toBe('chrome-extension://test-ext-id/embedded.html?embedded=1');
   });
 
   it('injects LinkedIn Check button and extracts post text', async () => {
@@ -319,5 +313,82 @@ describe('quick-check content adapters', () => {
         displayTarget: 'inline',
       })
     );
+  });
+
+  it('places X Gemini SVG icon button next to Grok and Bookmark without text labels', () => {
+    document.documentElement.setAttribute('data-gemini-test-platform', 'x');
+    document.body.innerHTML = `
+      <article data-testid="tweet">
+        <div data-testid="tweetText">Testing X placement near Grok and Save</div>
+        <div role="group">
+          <button data-testid="reply">Reply</button>
+          <button data-testid="like">Like</button>
+          <div class="right-cluster">
+            <div class="slot-grok"><button aria-label="Grok actions">G</button></div>
+            <div class="slot-bookmark"><button data-testid="bookmark">Save</button></div>
+            <div class="slot-share"><button aria-label="Share post">Share</button></div>
+          </div>
+        </div>
+      </article>
+    `;
+
+    installQuickCheck();
+    const btn = document.querySelector('[data-gemini-qc-btn="x"]') as HTMLButtonElement;
+    expect(btn).toBeTruthy();
+    expect(btn.querySelector('svg')).toBeTruthy();
+    expect(btn.textContent).toBe('');
+    expect(btn.getAttribute('aria-label')).toBe('Ask Gemini');
+
+    const cluster = document.querySelector('.right-cluster')!;
+    expect(btn.parentElement).toBe(cluster);
+    const children = Array.from(cluster.children);
+    expect(children[0].className).toBe('slot-grok');
+    expect(children[1]).toBe(btn);
+    expect(children[2].className).toBe('slot-bookmark');
+  });
+
+  it('places X Gemini icon button right before Bookmark when Grok button is absent', () => {
+    document.documentElement.setAttribute('data-gemini-test-platform', 'x');
+    document.body.innerHTML = `
+      <article data-testid="tweet">
+        <div data-testid="tweetText">Testing X placement near Save without Grok</div>
+        <div role="group">
+          <button data-testid="reply">Reply</button>
+          <div class="right-cluster">
+            <div class="slot-bookmark"><button data-testid="bookmark">Save</button></div>
+            <div class="slot-share"><button aria-label="Share post">Share</button></div>
+          </div>
+        </div>
+      </article>
+    `;
+
+    installQuickCheck();
+    const btn = document.querySelector('[data-gemini-qc-btn="x"]') as HTMLButtonElement;
+    expect(btn).toBeTruthy();
+    const cluster = document.querySelector('.right-cluster')!;
+    expect(btn.parentElement).toBe(cluster);
+    const children = Array.from(cluster.children);
+    expect(children[0]).toBe(btn);
+    expect(children[1].className).toBe('slot-bookmark');
+  });
+
+  it('never shows the Universal Hover Pill on supported platforms like X', async () => {
+    document.documentElement.setAttribute('data-gemini-test-platform', 'x');
+    document.body.innerHTML = `
+      <article data-testid="tweet">
+        <div data-testid="tweetText">${'Long tweet text '.repeat(25)}</div>
+      </article>
+    `;
+
+    installQuickCheck();
+    const article = document.querySelector('article')!;
+    article.dispatchEvent(new Event('pointermove', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 40));
+
+    const host = document.getElementById(OVERLAY_ROOT_ID);
+    const pill = host?.shadowRoot?.querySelector(
+      '[data-testid="gemini-universal-qc-pill"]'
+    ) as HTMLElement | null;
+    expect(pill === null || pill.style.display === 'none').toBe(true);
   });
 });

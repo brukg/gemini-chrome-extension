@@ -13,6 +13,7 @@ export default defineConfig({
     rollupOptions: {
       input: {
         sidepanel: resolve(__dirname, 'sidepanel.html'),
+        embedded: resolve(__dirname, 'embedded.html'),
         options: resolve(__dirname, 'options.html'),
       },
       output: {

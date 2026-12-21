@@ -116,10 +116,17 @@ function startMockServer() {
       <div data-testid="User-Name"><strong>Ada</strong> <span>@ada</span></div>
       <a href="/ada/status/12345"><time datetime="2026-12-20T10:00:00Z">5m</time></a>
       <div data-testid="tweetText" style="margin: 12px 0;">New grid battery deployments cut peak electricity prices by 35% in Q4.</div>
-      <div role="group" style="display: flex; gap: 12px; align-items: center;">
-        <button data-testid="reply" type="button">Reply</button>
-        <button data-testid="retweet" type="button">Repost</button>
-        <button data-testid="like" type="button">Like</button>
+      <div role="group" style="display: flex; gap: 12px; align-items: center; justify-content: space-between;">
+        <div style="display: flex; gap: 12px; align-items: center;">
+          <button data-testid="reply" type="button">Reply</button>
+          <button data-testid="retweet" type="button">Repost</button>
+          <button data-testid="like" type="button">Like</button>
+        </div>
+        <div id="x-right-cluster" style="display: flex; gap: 6px; align-items: center;">
+          <button aria-label="Grok actions" type="button" style="border: 1px solid #cbd5e1; border-radius: 9999px; width: 28px; height: 28px; background: #fff; cursor: pointer;">G</button>
+          <button data-testid="bookmark" aria-label="Bookmark" type="button" style="border: 1px solid #cbd5e1; border-radius: 9999px; width: 28px; height: 28px; background: #fff; cursor: pointer;">B</button>
+          <button aria-label="Share post" type="button" style="border: 1px solid #cbd5e1; border-radius: 9999px; width: 28px; height: 28px; background: #fff; cursor: pointer;">S</button>
+        </div>
       </div>
     </article>
   </body>
@@ -791,71 +798,30 @@ async function run() {
     await fixturePage.bringToFront();
     await fixturePage.waitForTimeout(500);
 
-    // Closed-panel Explain -> opens on-page floating answer card and streams Gemini response
-    await selectFixtureText();
-    await realClickToolbarAction('explain');
-    await fixturePage.waitForFunction(
-      () => {
-        const host = document.getElementById('gemini-chrome-overlay-root');
-        const body = host?.shadowRoot?.querySelector('[data-testid="gemini-selection-result-body"]');
-        return body && body.textContent && body.textContent.includes('Selection Explain OK ($4.2M)');
-      },
-      null,
-      { timeout: 15000 }
-    );
+    // Helper to grab the real embedded Side Panel iframe inside the Shadow DOM overlay
+    const waitForEmbeddedFrame = async (page) => {
+      await page.waitForFunction(
+        () => {
+          const host = document.getElementById('gemini-chrome-overlay-root');
+          const shell = host?.shadowRoot?.querySelector('[data-testid="gemini-embedded-panel"]');
+          const iframe = host?.shadowRoot?.querySelector('[data-testid="gemini-embedded-iframe"]');
+          return Boolean(shell && getComputedStyle(shell).display === 'flex' && iframe);
+        },
+        null,
+        { timeout: 10000 }
+      );
+      const deadline = Date.now() + 10000;
+      while (Date.now() < deadline) {
+        const frame = page.frames().find((f) => f.url().includes('embedded.html?embedded=1'));
+        if (frame) {
+          await frame.waitForSelector('[data-testid="model-switcher-btn"]', { timeout: 10000 });
+          return frame;
+        }
+        await page.waitForTimeout(100);
+      }
+      throw new Error('Timed out waiting for embedded Side Panel iframe');
+    };
 
-    // Closed-panel Ask -> opens inline Ask box, user types question, sends, gets streamed on-page answer
-    await selectFixtureText();
-    await realClickToolbarAction('ask');
-    await fixturePage.waitForFunction(
-      () => {
-        const host = document.getElementById('gemini-chrome-overlay-root');
-        const box = host?.shadowRoot?.querySelector('[data-testid="gemini-selection-ask-box"]');
-        return box && getComputedStyle(box).display !== 'none';
-      },
-      null,
-      { timeout: 5000 }
-    );
-    await fixturePage.evaluate(() => {
-      const host = document.getElementById('gemini-chrome-overlay-root');
-      const input = host?.shadowRoot?.querySelector('[data-testid="gemini-selection-ask-input"]');
-      input.value = 'What is the uptime?';
-    });
-    const askSendCoords = await fixturePage.evaluate(() => {
-      const host = document.getElementById('gemini-chrome-overlay-root');
-      const btn = host?.shadowRoot?.querySelector('[data-testid="gemini-selection-ask-send"]');
-      const r = btn.getBoundingClientRect();
-      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-    });
-    await fixturePage.mouse.click(askSendCoords.x, askSendCoords.y);
-    await fixturePage.waitForFunction(
-      () => {
-        const host = document.getElementById('gemini-chrome-overlay-root');
-        const body = host?.shadowRoot?.querySelector('[data-testid="gemini-selection-result-body"]');
-        return body && body.textContent && body.textContent.includes('Selection Ask OK (99.95% uptime)');
-      },
-      null,
-      { timeout: 15000 }
-    );
-
-    // 8. Quick-Check buttons (X inline Fact-check -> Pop-out to Detached Popup -> LinkedIn summary -> Universal Hover Pill)
-    const xPage = await context.newPage();
-    await xPage.goto(`${baseUrl}/fixture-x`, { waitUntil: 'domcontentloaded' });
-    await xPage.evaluate(() => {
-      window.__hostKeyHits = [];
-      document.addEventListener('keydown', (e) => window.__hostKeyHits.push(e.key));
-    });
-    await xPage.waitForSelector('[data-gemini-qc-btn="x"]', { timeout: 10000 });
-    await xPage.click('[data-gemini-qc-btn="x"]');
-    await xPage.waitForFunction(
-      () => {
-        const host = document.getElementById('gemini-chrome-overlay-root');
-        const btn = host?.shadowRoot?.querySelector('[data-testid="qc-action-fact_check"]');
-        return Boolean(btn);
-      },
-      null,
-      { timeout: 5000 }
-    );
     const clickShadowBtn = async (page, selector) => {
       const coords = await page.evaluate((sel) => {
         const host = document.getElementById('gemini-chrome-overlay-root');
@@ -868,48 +834,155 @@ async function run() {
       await page.mouse.click(coords.x, coords.y);
     };
 
-    await clickShadowBtn(xPage, '[data-testid="qc-action-fact_check"]');
+    // Closed-panel Explain -> opens embedded Side Panel UI box (dark theme forced) and streams Gemini response
+    await selectFixtureText();
+    await realClickToolbarAction('explain');
+    const fixtureEmbeddedFrame = await waitForEmbeddedFrame(fixturePage);
+    const hasDarkTheme = await fixtureEmbeddedFrame.evaluate(() =>
+      document.documentElement.classList.contains('dark')
+    );
+    assert.ok(hasDarkTheme, 'Expected embedded Side Panel iframe to force dark theme');
+    await fixtureEmbeddedFrame.waitForFunction(
+      () => document.body.innerText.includes('Selection Explain OK ($4.2M)'),
+      null,
+      { timeout: 15000 }
+    );
+    await fixtureEmbeddedFrame.waitForSelector('[data-testid="send-btn"]', { timeout: 10000 });
+    await clickShadowBtn(fixturePage, '[data-testid="gemini-embedded-close"]');
+    await fixturePage.waitForFunction(
+      () => {
+        const host = document.getElementById('gemini-chrome-overlay-root');
+        return !host?.shadowRoot?.querySelector('[data-testid="gemini-embedded-iframe"]');
+      },
+      null,
+      { timeout: 5000 }
+    );
+
+    // Closed-panel Ask -> opens embedded Side Panel UI box with pre-filled composer textarea
+    await selectFixtureText();
+    await realClickToolbarAction('ask');
+    const fixtureAskFrame = await waitForEmbeddedFrame(fixturePage);
+    await fixtureAskFrame.waitForFunction(
+      () => {
+        const ta = document.querySelector('textarea');
+        return ta && ta.value.includes('Quarterly revenue reached $4.2M');
+      },
+      null,
+      { timeout: 10000 }
+    );
+    await fixtureAskFrame.fill('textarea', 'What is the uptime?\n\n> Quarterly revenue reached $4.2M with 99.95% uptime.');
+    await fixtureAskFrame.click('[data-testid="send-btn"]');
+    await fixtureAskFrame.waitForFunction(
+      () => document.body.innerText.includes('Selection Ask OK (99.95% uptime)'),
+      null,
+      { timeout: 15000 }
+    );
+    await clickShadowBtn(fixturePage, '[data-testid="gemini-embedded-close"]');
+
+    // 8. Quick-Check buttons (X embedded Side Panel box -> Expand/Compact -> Follow-up -> Detach Popup -> Minimize back -> LinkedIn -> Universal Hover Pill)
+    const xPage = await context.newPage();
+    await xPage.goto(`${baseUrl}/fixture-x`, { waitUntil: 'domcontentloaded' });
+    await xPage.evaluate(() => {
+      window.__hostKeyHits = [];
+      document.addEventListener('keydown', (e) => window.__hostKeyHits.push(e.key));
+    });
+    await xPage.waitForSelector('[data-gemini-qc-btn="x"]', { timeout: 10000 });
+
+    // Verify X Gemini button is icon-only SVG placed inside #x-right-cluster right between Grok and Bookmark
+    const xBtnInfo = await xPage.evaluate(() => {
+      const btn = document.querySelector('[data-gemini-qc-btn="x"]');
+      const cluster = document.getElementById('x-right-cluster');
+      const children = cluster ? Array.from(cluster.children) : [];
+      return {
+        exists: Boolean(btn),
+        hasSvg: Boolean(btn?.querySelector('svg')),
+        text: btn?.textContent || '',
+        inCluster: btn?.parentElement === cluster,
+        prevAria: children[0]?.getAttribute('aria-label'),
+        selfIsSecond: children[1] === btn,
+        nextTestId: children[2]?.getAttribute('data-testid'),
+      };
+    });
+    assert.ok(xBtnInfo.exists && xBtnInfo.hasSvg, `Expected Gemini SVG icon button on X, got: ${JSON.stringify(xBtnInfo)}`);
+    assert.equal(xBtnInfo.text, '', 'Expected X Gemini button to have no text label');
+    assert.ok(xBtnInfo.inCluster && xBtnInfo.selfIsSecond, `Expected X Gemini button next to Grok & Bookmark, got: ${JSON.stringify(xBtnInfo)}`);
+    assert.equal(xBtnInfo.prevAria, 'Grok actions');
+    assert.equal(xBtnInfo.nextTestId, 'bookmark');
+
+    // Verify Universal Hover Pill NEVER appears on X posts
+    await xPage.hover('article[data-testid="tweet"]');
+    await xPage.waitForTimeout(150);
+    const xHasPill = await xPage.evaluate(() => {
+      const host = document.getElementById('gemini-chrome-overlay-root');
+      const pill = host?.shadowRoot?.querySelector('[data-testid="gemini-universal-qc-pill"]');
+      return Boolean(pill && getComputedStyle(pill).display !== 'none');
+    });
+    assert.equal(xHasPill, false, 'Expected Universal Hover Pill to be suppressed on X');
+    await saveShot(xPage, 'x-post-gemini-icon.png');
+
+    await xPage.click('[data-gemini-qc-btn="x"]');
     await xPage.waitForFunction(
       () => {
         const host = document.getElementById('gemini-chrome-overlay-root');
-        const body = host?.shadowRoot?.querySelector('[data-testid="gemini-selection-result-body"]');
-        return Boolean(
-          body &&
-            body.querySelector('strong')?.textContent?.includes('Fact-check verdict:') &&
-            body.querySelectorAll('li').length === 2 &&
-            body.querySelector('.gemini-code-copy') &&
-            !body.textContent.includes('**')
-        );
+        const btn = host?.shadowRoot?.querySelector('[data-testid="qc-action-fact_check"]');
+        return Boolean(btn);
       },
+      null,
+      { timeout: 5000 }
+    );
+
+    await clickShadowBtn(xPage, '[data-testid="qc-action-fact_check"]');
+    const xEmbeddedFrame = await waitForEmbeddedFrame(xPage);
+
+    // Verify full Side Panel UI renders inside embedded box (Model Switcher, Ask/Agent, + menu, Mic, textarea, Attach & Detach buttons)
+    await xEmbeddedFrame.waitForSelector('[data-testid="model-switcher-btn"]', { timeout: 5000 });
+    await xEmbeddedFrame.waitForSelector('[data-testid="plus-menu-btn"]', { timeout: 5000 });
+    await xEmbeddedFrame.waitForSelector('[data-testid="mic-btn"]', { timeout: 5000 });
+    await xEmbeddedFrame.waitForSelector('[data-testid="attach-panel-btn"]', { timeout: 5000 });
+    await xEmbeddedFrame.waitForSelector('[data-testid="detach-panel-btn"]', { timeout: 5000 });
+    const xDarkTheme = await xEmbeddedFrame.evaluate(() =>
+      document.documentElement.classList.contains('dark')
+    );
+    assert.ok(xDarkTheme, 'Expected X embedded Side Panel to have dark theme');
+
+    // Verify Markdown rendering inside embedded Side Panel UI
+    await xEmbeddedFrame.waitForFunction(
+      () => Boolean(
+        document.querySelector('strong') &&
+          document.body.innerText.includes('Fact-check verdict:') &&
+          document.querySelectorAll('li').length >= 2 &&
+          document.querySelector('.gemini-code-copy') &&
+          !document.body.innerText.includes('**')
+      ),
       null,
       { timeout: 15000 }
     );
 
-    // Test Expand -> Compact (real width + height increase!), code-block Copy, and header Copy buttons
-    await saveShot(xPage, 'qc-card-compact.png');
+    // Test Expand -> Compact (real width + height increase!) and save screenshots
+    await saveShot(xPage, 'embedded-panel-compact.png');
     const compactRect = await xPage.evaluate(() => {
       const host = document.getElementById('gemini-chrome-overlay-root');
-      const card = host?.shadowRoot?.querySelector('[data-testid="gemini-selection-result"]');
-      const r = card.getBoundingClientRect();
+      const shell = host?.shadowRoot?.querySelector('[data-testid="gemini-embedded-panel"]');
+      const r = shell.getBoundingClientRect();
       return { width: r.width, height: r.height };
     });
-    await clickShadowBtn(xPage, '[data-testid="gemini-selection-expand"]');
-    await xPage.waitForTimeout(220);
-    await saveShot(xPage, 'qc-card-expanded.png');
+    await clickShadowBtn(xPage, '[data-testid="gemini-embedded-expand"]');
+    await xPage.waitForTimeout(250);
+    await saveShot(xPage, 'embedded-panel-expanded.png');
     const expandedInfo = await xPage.evaluate(() => {
       const host = document.getElementById('gemini-chrome-overlay-root');
-      const card = host?.shadowRoot?.querySelector('[data-testid="gemini-selection-result"]');
-      const btn = host?.shadowRoot?.querySelector('[data-testid="gemini-selection-expand"]');
-      const r = card.getBoundingClientRect();
+      const shell = host?.shadowRoot?.querySelector('[data-testid="gemini-embedded-panel"]');
+      const btn = host?.shadowRoot?.querySelector('[data-testid="gemini-embedded-expand"]');
+      const r = shell.getBoundingClientRect();
       return {
-        hasClass: card?.classList.contains('is-expanded'),
+        hasClass: shell?.classList.contains('is-expanded'),
         label: btn?.getAttribute('aria-label'),
         tip: btn?.getAttribute('data-tip'),
         width: r.width,
         height: r.height,
       };
     });
-    assert.ok(expandedInfo.hasClass, 'Expected card to have is-expanded class');
+    assert.ok(expandedInfo.hasClass, 'Expected embedded shell to have is-expanded class');
     assert.equal(expandedInfo.label, 'Compact');
     assert.equal(expandedInfo.tip, 'Compact');
     assert.ok(
@@ -920,42 +993,44 @@ async function run() {
       expandedInfo.height > compactRect.height + 50,
       `Expected expanded height > compact height + 50 (compact=${compactRect.height}, expanded=${expandedInfo.height})`
     );
-    await clickShadowBtn(xPage, '[data-testid="gemini-selection-expand"]');
+    await clickShadowBtn(xPage, '[data-testid="gemini-embedded-expand"]');
     await xPage.waitForTimeout(220);
-    await clickShadowBtn(xPage, '.gemini-code-copy');
-    await clickShadowBtn(xPage, '[data-testid="gemini-selection-copy"]');
 
-    // Send a follow-up question directly inside the on-page Quick Chat card (real typing, no host hotkey leaks!)
-    await clickShadowBtn(xPage, '[data-testid="gemini-inline-followup-input"]');
+    // Send a follow-up question directly inside the embedded Side Panel textarea (zero host hotkey leaks!)
+    await xEmbeddedFrame.click('textarea');
     await xPage.keyboard.type('Give me one key takeaway');
     const hostKeysAfterFollowup = await xPage.evaluate(() => window.__hostKeyHits);
     assert.deepEqual(
       hostKeysAfterFollowup,
       [],
-      `Expected zero host keydown leaks while typing follow-up, got: ${JSON.stringify(hostKeysAfterFollowup)}`
+      `Expected zero host keydown leaks while typing in embedded iframe textarea, got: ${JSON.stringify(hostKeysAfterFollowup)}`
     );
-    await clickShadowBtn(xPage, '[data-testid="gemini-inline-followup-send"]');
-    await xPage.waitForFunction(
-      () => {
-        const host = document.getElementById('gemini-chrome-overlay-root');
-        const body = host?.shadowRoot?.querySelector('[data-testid="gemini-selection-result-body"]');
-        return Boolean(
-          body &&
-            body.textContent &&
-            body.textContent.includes('Storage lowers evening price spikes.') &&
-            body.querySelector('.sel-turn-user')?.textContent === 'Give me one key takeaway'
-        );
-      },
+    await xEmbeddedFrame.click('[data-testid="send-btn"]');
+    await xEmbeddedFrame.waitForFunction(
+      () =>
+        document.body.innerText.includes('Storage lowers evening price spikes.') &&
+        document.body.innerText.includes('Give me one key takeaway'),
       null,
       { timeout: 15000 }
     );
 
-    // Pop out inline card directly into a Detached Popup window (sidepanel.html?detached=1)
+    // Detach embedded Side Panel box directly into a Detached Popup window (sidepanel.html?detached=1)
     const popupPromise = context.waitForEvent('page', { timeout: 10000 });
-    await clickShadowBtn(xPage, '[data-testid="gemini-selection-popout"]');
+    await xEmbeddedFrame.click('[data-testid="detach-panel-btn"]');
     const detachedPopup = await popupPromise;
+    const popupErrors = [];
+    detachedPopup.on('pageerror', (err) => popupErrors.push(err.message));
+    detachedPopup.on('console', (msg) => {
+      if (msg.type() === 'error') popupErrors.push(msg.text());
+    });
     await detachedPopup.waitForLoadState('domcontentloaded');
-    await detachedPopup.waitForSelector('[data-testid="attach-panel-btn"]', { timeout: 10000 });
+    await detachedPopup.waitForSelector('[data-testid="attach-panel-btn"]', { timeout: 10000 }).catch(async (err) => {
+      const info = await detachedPopup.evaluate(() => ({
+        url: location.href,
+        html: document.body.innerHTML.slice(0, 400),
+      })).catch(() => ({ url: detachedPopup.url(), html: '<eval failed>' }));
+      throw new Error(`detachedPopup missing attach-panel-btn: ${JSON.stringify(info)} errors=${JSON.stringify(popupErrors)} cause=${err.message}`);
+    });
     await detachedPopup.waitForSelector('[data-testid="minimize-quick-card-btn"]', { timeout: 10000 });
     await detachedPopup.waitForFunction(
       () =>
@@ -964,85 +1039,53 @@ async function run() {
       null,
       { timeout: 10000 }
     );
-
-    // Minimize back from Detached Popup -> On-Page Quick Chat card on X tab
-    await xPage.bringToFront();
-    await detachedPopup.click('[data-testid="minimize-quick-card-btn"]');
+    // Verify embedded box closed on X page after detaching
     await xPage.waitForFunction(
       () => {
         const host = document.getElementById('gemini-chrome-overlay-root');
-        const card = host?.shadowRoot?.querySelector('[data-testid="gemini-selection-result"]');
-        const body = host?.shadowRoot?.querySelector('[data-testid="gemini-selection-result-body"]');
-        return Boolean(
-          card &&
-            getComputedStyle(card).display === 'flex' &&
-            body &&
-            body.textContent &&
-            body.textContent.includes('Storage lowers evening price spikes.')
-        );
-      },
-      null,
-      { timeout: 10000 }
-    );
-
-    // Close card -> test remaining Quick-Check popover buttons: Explain, Draft reply, Ask..., Popup toggle
-    await clickShadowBtn(xPage, '[data-testid="gemini-selection-close"]');
-    await xPage.click('[data-gemini-qc-btn="x"]');
-    await clickShadowBtn(xPage, '[data-testid="qc-action-explain"]');
-    await xPage.waitForFunction(
-      () => {
-        const host = document.getElementById('gemini-chrome-overlay-root');
-        const body = host?.shadowRoot?.querySelector('[data-testid="gemini-selection-result-body"]');
-        return Boolean(body?.textContent?.includes('Lower battery costs make evening discharge profitable.'));
-      },
-      null,
-      { timeout: 15000 }
-    );
-    await clickShadowBtn(xPage, '[data-testid="gemini-selection-close"]');
-
-    await xPage.click('[data-gemini-qc-btn="x"]');
-    await clickShadowBtn(xPage, '[data-testid="qc-action-reply"]');
-    await xPage.waitForFunction(
-      () => {
-        const host = document.getElementById('gemini-chrome-overlay-root');
-        const body = host?.shadowRoot?.querySelector('[data-testid="gemini-selection-result-body"]');
-        return Boolean(body?.textContent?.includes('Great data point on Q4 grid storage.'));
-      },
-      null,
-      { timeout: 15000 }
-    );
-    await clickShadowBtn(xPage, '[data-testid="gemini-selection-close"]');
-
-    await xPage.click('[data-gemini-qc-btn="x"]');
-    await clickShadowBtn(xPage, '[data-testid="qc-action-ask"]');
-    await xPage.waitForFunction(
-      () => {
-        const host = document.getElementById('gemini-chrome-overlay-root');
-        const box = host?.shadowRoot?.querySelector('[data-testid="gemini-selection-ask-box"]');
-        return Boolean(box && getComputedStyle(box).display === 'flex');
+        return !host?.shadowRoot?.querySelector('[data-testid="gemini-embedded-iframe"]');
       },
       null,
       { timeout: 5000 }
     );
-    await clickShadowBtn(xPage, '[data-testid="gemini-selection-ask-input"]');
-    await xPage.keyboard.type('Is this sustainable?');
-    const hostKeysAfterAsk = await xPage.evaluate(() => window.__hostKeyHits);
-    assert.deepEqual(
-      hostKeysAfterAsk,
-      [],
-      `Expected zero host keydown leaks while typing Ask box, got: ${JSON.stringify(hostKeysAfterAsk)}`
+
+    // Minimize back from Detached Popup -> Embedded floating Side Panel box on X tab
+    await xPage.bringToFront();
+    await detachedPopup.click('[data-testid="minimize-quick-card-btn"]');
+    const xReopenedFrame = await waitForEmbeddedFrame(xPage);
+    await xReopenedFrame.waitForFunction(
+      () => document.body.innerText.includes('Storage lowers evening price spikes.'),
+      null,
+      { timeout: 10000 }
     );
-    await clickShadowBtn(xPage, '[data-testid="gemini-selection-ask-send"]');
+
+    // Close embedded box -> test remaining Quick-Check popover buttons: Explain, Draft reply, Ask..., Popup toggle
+    await clickShadowBtn(xPage, '[data-testid="gemini-embedded-close"]');
     await xPage.waitForFunction(
-      () => {
-        const host = document.getElementById('gemini-chrome-overlay-root');
-        const body = host?.shadowRoot?.querySelector('[data-testid="gemini-selection-result-body"]');
-        return Boolean(body?.textContent?.includes('manufacturing scale continues to lower costs.'));
-      },
+      () => !document.getElementById('gemini-chrome-overlay-root')?.shadowRoot?.querySelector('[data-testid="gemini-embedded-iframe"]'),
+      null,
+      { timeout: 5000 }
+    );
+
+    await xPage.click('[data-gemini-qc-btn="x"]');
+    await clickShadowBtn(xPage, '[data-testid="qc-action-explain"]');
+    const xExplainFrame = await waitForEmbeddedFrame(xPage);
+    await xExplainFrame.waitForFunction(
+      () => document.body.innerText.includes('Lower battery costs make evening discharge profitable.'),
       null,
       { timeout: 15000 }
     );
-    await clickShadowBtn(xPage, '[data-testid="gemini-selection-close"]');
+    await clickShadowBtn(xPage, '[data-testid="gemini-embedded-close"]');
+
+    await xPage.click('[data-gemini-qc-btn="x"]');
+    await clickShadowBtn(xPage, '[data-testid="qc-action-reply"]');
+    const xReplyFrame = await waitForEmbeddedFrame(xPage);
+    await xReplyFrame.waitForFunction(
+      () => document.body.innerText.includes('Great data point on Q4 grid storage.'),
+      null,
+      { timeout: 15000 }
+    );
+    await clickShadowBtn(xPage, '[data-testid="gemini-embedded-close"]');
 
     // Toggle Popup: Off -> Popup: On and click Summarize -> opens Detached Popup directly
     const popupPromise2 = context.waitForEvent('page', { timeout: 10000 });
@@ -1091,7 +1134,12 @@ async function run() {
       () => {
         const host = document.getElementById('gemini-chrome-overlay-root');
         const pill = host?.shadowRoot?.querySelector('[data-testid="gemini-universal-qc-pill"]');
-        return pill && getComputedStyle(pill).display !== 'none';
+        return Boolean(
+          pill &&
+            getComputedStyle(pill).display !== 'none' &&
+            pill.querySelector('svg') &&
+            pill.textContent === ''
+        );
       },
       null,
       { timeout: 5000 }

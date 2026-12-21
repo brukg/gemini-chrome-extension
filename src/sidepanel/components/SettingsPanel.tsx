@@ -555,7 +555,7 @@ export function SettingsPanel({
             }
             className="w-full px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
           >
-            <option value="inline">On-page floating card (with Pop-out)</option>
+            <option value="inline">On-page floating Side Panel box</option>
             <option value="popup">Open Detached Popup Window directly</option>
           </select>
         </div>

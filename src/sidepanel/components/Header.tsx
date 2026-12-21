@@ -32,6 +32,8 @@ interface HeaderProps {
   onNewChat: () => void;
   isDetached?: boolean;
   onToggleDetach?: () => void;
+  onDetachToPopup?: () => void;
+  onAttachToSidePanel?: () => void;
   onMinimizeToQuickCard?: () => void;
 }
 
@@ -55,6 +57,8 @@ export function Header({
   onNewChat,
   isDetached = false,
   onToggleDetach,
+  onDetachToPopup,
+  onAttachToSidePanel,
   onMinimizeToQuickCard,
 }: HeaderProps) {
   return (
@@ -176,29 +180,58 @@ export function Header({
             type="button"
             data-testid="minimize-quick-card-btn"
             onClick={onMinimizeToQuickCard}
-            title="Move to On-Page Quick Card"
-            aria-label="Move to On-Page Quick Card"
+            title="Move to Floating On-Page Box"
+            aria-label="Move to Floating On-Page Box"
             className="p-1 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
           >
             <Minimize2 className="w-4 h-4" />
           </button>
         )}
 
-        {onToggleDetach && (
-          <button
-            type="button"
-            data-testid={isDetached ? 'attach-panel-btn' : 'detach-panel-btn'}
-            onClick={onToggleDetach}
-            title={isDetached ? 'Attach to Side Panel' : 'Detach to Popup Window'}
-            aria-label={isDetached ? 'Attach to Side Panel' : 'Detach to Popup Window'}
-            className="p-1 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
-          >
-            {isDetached ? (
-              <PanelRight className="w-4 h-4" />
-            ) : (
-              <PictureInPicture2 className="w-4 h-4" />
+        {(onAttachToSidePanel || onDetachToPopup) ? (
+          <>
+            {onAttachToSidePanel && (
+              <button
+                type="button"
+                data-testid="attach-panel-btn"
+                onClick={onAttachToSidePanel}
+                title="Attach to Side Panel"
+                aria-label="Attach to Side Panel"
+                className="p-1 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
+              >
+                <PanelRight className="w-4 h-4" />
+              </button>
             )}
-          </button>
+            {onDetachToPopup && (
+              <button
+                type="button"
+                data-testid="detach-panel-btn"
+                onClick={onDetachToPopup}
+                title="Detach to Popup Window"
+                aria-label="Detach to Popup Window"
+                className="p-1 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
+              >
+                <PictureInPicture2 className="w-4 h-4" />
+              </button>
+            )}
+          </>
+        ) : (
+          onToggleDetach && (
+            <button
+              type="button"
+              data-testid={isDetached ? 'attach-panel-btn' : 'detach-panel-btn'}
+              onClick={onToggleDetach}
+              title={isDetached ? 'Attach to Side Panel' : 'Detach to Popup Window'}
+              aria-label={isDetached ? 'Attach to Side Panel' : 'Detach to Popup Window'}
+              className="p-1 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
+            >
+              {isDetached ? (
+                <PanelRight className="w-4 h-4" />
+              ) : (
+                <PictureInPicture2 className="w-4 h-4" />
+              )}
+            </button>
+          )
         )}
 
         <button

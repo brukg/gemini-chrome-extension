@@ -13,14 +13,13 @@ import {
 } from './actions';
 import { getCapturedConsoleLogs, installConsoleCapture } from './console-capture';
 import { captureDomSnapshot, extractPageText, OVERLAY_ROOT_ID } from './dom-snapshot';
+import { hideEmbeddedPanel, openEmbeddedPanel } from './embedded-panel';
 import { setAgentActiveOverlay, setSetOfMarkBadges, startRegionSelection } from './overlay';
 import { installQuickCheck, setQuickCheckConfig } from './quick-check';
 import { startWorkflowRecording, stopWorkflowRecording } from './recorder';
 import {
   installSelectionToolbar,
   setSelectionToolbarEnabled,
-  showQuickCardConversation,
-  updateSelectionInlineResult,
 } from './selection-toolbar';
 import { extractYouTubeTranscript, seekYouTubeVideo } from './youtube-extractor';
 
@@ -149,17 +148,12 @@ async function handleContentRequest(req: ContentRequest): Promise<ContentRespons
           ok: true,
           data: { enabled: req.enabled, universalEnabled: req.universalEnabled },
         };
-      case 'SHOW_QUICK_CARD_CONVERSATION':
-        showQuickCardConversation({
-          conversationId: req.conversationId,
-          title: req.title,
-          messages: req.messages,
-          activeRunId: req.activeRunId,
-        });
-        return { ok: true, data: { shown: true } };
-      case 'SELECTION_INLINE_UPDATE':
-        updateSelectionInlineResult(req);
-        return { ok: true, data: { updated: true } };
+      case 'OPEN_EMBEDDED_PANEL':
+        openEmbeddedPanel();
+        return { ok: true, data: { opened: true } };
+      case 'HIDE_EMBEDDED_PANEL':
+        hideEmbeddedPanel();
+        return { ok: true, data: { hidden: true } };
       default:
         return { ok: false, error: `Unknown content request type` };
     }

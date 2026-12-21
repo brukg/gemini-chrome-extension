@@ -6,8 +6,9 @@ import type {
   QuickCheckTarget,
 } from '../shared/types';
 import { OVERLAY_ROOT_ID } from './dom-snapshot';
+import { openEmbeddedPanel } from './embedded-panel';
 import { ensureOverlayRoot } from './overlay';
-import { showInlineAskBox, showInlineResultCard, showInlineToast } from './selection-toolbar';
+import { showInlineToast } from './selection-toolbar';
 
 const QC_BTN_ATTR = 'data-gemini-qc-btn';
 const QC_POPOVER_ID = 'gemini-qc-popover';
@@ -30,6 +31,64 @@ let activeAnchorBtn: HTMLElement | null = null;
 let activeHoveredBlock: Element | null = null;
 let defaultDisplayMode: QuickCheckDisplayMode = 'inline';
 let popupModeOverride: boolean | null = null;
+let geminiIconSeq = 0;
+
+function createGeminiIconSvg(size = 16): SVGSVGElement {
+  const ns = 'http://www.w3.org/2000/svg';
+  const gradId = `gemini-qc-grad-${++geminiIconSeq}`;
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('width', String(size));
+  svg.setAttribute('height', String(size));
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.style.display = 'block';
+  svg.style.pointerEvents = 'none';
+
+  const defs = document.createElementNS(ns, 'defs');
+  const grad = document.createElementNS(ns, 'linearGradient');
+  grad.setAttribute('id', gradId);
+  grad.setAttribute('x1', '0');
+  grad.setAttribute('y1', '0');
+  grad.setAttribute('x2', '24');
+  grad.setAttribute('y2', '24');
+  grad.setAttribute('gradientUnits', 'userSpaceOnUse');
+
+  const stops: Array<[string, string]> = [
+    ['0%', '#1a73e8'],
+    ['55%', '#6c5ce7'],
+    ['100%', '#a855f7'],
+  ];
+  for (const [offset, color] of stops) {
+    const stop = document.createElementNS(ns, 'stop');
+    stop.setAttribute('offset', offset);
+    stop.setAttribute('stop-color', color);
+    grad.appendChild(stop);
+  }
+  defs.appendChild(grad);
+  svg.appendChild(defs);
+
+  const path = document.createElementNS(ns, 'path');
+  path.setAttribute(
+    'd',
+    'M12 2C12.7 7.1 16.9 11.3 22 12C16.9 12.7 12.7 16.9 12 22C11.3 16.9 7.1 12.7 2 12C7.1 11.3 11.3 7.1 12 2Z'
+  );
+  path.setAttribute('fill', `url(#${gradId})`);
+  svg.appendChild(path);
+  return svg;
+}
+
+function findSlotInContainer(anchor: Element, boundary: Element): { container: Element; slot: Element } {
+  let slot: Element = anchor;
+  while (slot.parentElement && slot.parentElement !== boundary) {
+    const parent = slot.parentElement;
+    if (parent.children.length > 1) {
+      return { container: parent, slot };
+    }
+    slot = parent;
+  }
+  return { container: boundary, slot };
+}
 
 function isPopupModeEffective(): boolean {
   return popupModeOverride !== null ? popupModeOverride : defaultDisplayMode === 'popup';
@@ -185,24 +244,24 @@ function ensureQuickCheckStyles(): void {
       position: fixed;
       display: none;
       align-items: center;
-      gap: 4px;
-      background: rgba(15, 23, 42, 0.94);
-      color: #f8fafc;
-      border: 1px solid rgba(129, 140, 248, 0.55);
+      justify-content: center;
+      width: 32px;
+      height: 32px;
+      background: rgba(15, 23, 42, 0.92);
+      border: 1px solid rgba(129, 140, 248, 0.45);
       border-radius: 9999px;
-      padding: 4px 10px;
-      font-size: 11px;
-      font-weight: 600;
+      padding: 0;
       box-shadow: 0 8px 22px rgba(0, 0, 0, 0.35);
       pointer-events: auto;
       cursor: pointer;
       z-index: 2147483647;
       backdrop-filter: blur(8px);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      transition: background 120ms ease, border-color 120ms ease, transform 120ms ease;
     }
     .qc-pill:hover {
       background: rgba(30, 41, 59, 0.98);
       border-color: #818cf8;
+      transform: scale(1.06);
     }
   `;
   root.appendChild(style);
@@ -275,31 +334,14 @@ function sendQuickCheckAction(
               ok?: boolean;
               delivered?: boolean;
               queued?: boolean;
-              inlineAsk?: boolean;
-              inlineRunId?: string;
-              conversationId?: string;
-              title?: string;
+              openEmbedded?: boolean;
               openedPopup?: boolean;
             }
           | undefined
       ) => {
         if (!res) return;
-        if (res.inlineRunId) {
-          showInlineResultCard(
-            res.title || QUICK_CHECK_ACTION_LABELS[action] || 'Quick Check',
-            res.inlineRunId,
-            res.conversationId
-          );
-          return;
-        }
-        if (res.inlineAsk) {
-          showInlineAskBox(
-            target.title || target.text,
-            (question) => {
-              sendQuickCheckAction('ask', target, question);
-            },
-            'Ask Gemini about this post...'
-          );
+        if (res.openEmbedded) {
+          openEmbeddedPanel();
           return;
         }
         if (res.delivered === false && res.queued === true) {
@@ -411,45 +453,41 @@ function openPopoverForTarget(target: QuickCheckTarget, anchor: HTMLElement): vo
 
 function createInlineTriggerButton(
   platform: QuickCheckPlatform,
-  label: string,
   onClick: (btn: HTMLButtonElement) => void
 ): HTMLButtonElement {
+  const isCompact = platform === 'hackernews' || platform === 'github';
+  const size = isCompact ? 22 : 30;
+  const iconSize = isCompact ? 13 : 16;
+
   const btn = document.createElement('button');
   btn.type = 'button';
   btn.setAttribute(QC_BTN_ATTR, platform);
-  btn.setAttribute('aria-label', 'Quick check with Gemini');
-  btn.title = 'Quick check with Gemini';
-  btn.textContent = label;
+  btn.setAttribute('aria-label', 'Ask Gemini');
+  btn.title = 'Ask Gemini';
+  btn.appendChild(createGeminiIconSvg(iconSize));
   btn.style.cssText = [
     'display:inline-flex',
     'align-items:center',
     'justify-content:center',
-    'gap:4px',
     'flex-shrink:0',
-    'min-height:24px',
-    'background:rgba(99,102,241,0.15)',
-    'border:1px solid rgba(129,140,248,0.55)',
+    `width:${size}px`,
+    `height:${size}px`,
+    'background:transparent',
+    'border:0',
     'border-radius:9999px',
-    'padding:2px 9px',
-    'margin-left:6px',
-    'font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif',
-    'font-size:11.5px',
-    'font-weight:600',
-    'line-height:1.4',
-    'color:#818cf8',
+    'padding:0',
+    'margin:0 2px',
     'cursor:pointer',
     'vertical-align:middle',
-    'white-space:nowrap',
+    'transition:background 120ms ease, transform 120ms ease',
     'z-index:1',
   ].join(';');
 
   btn.addEventListener('pointerenter', () => {
-    btn.style.background = 'rgba(99,102,241,0.28)';
-    btn.style.color = '#6366f1';
+    btn.style.background = 'rgba(99,102,241,0.16)';
   });
   btn.addEventListener('pointerleave', () => {
-    btn.style.background = 'rgba(99,102,241,0.15)';
-    btn.style.color = '#818cf8';
+    btn.style.background = 'transparent';
   });
   btn.addEventListener('mousedown', (e) => {
     e.stopPropagation();
@@ -516,6 +554,8 @@ function extractXTweet(article: Element): QuickCheckTarget | null {
 }
 
 function scanX(): void {
+  const grokSelector = 'button[aria-label*="Grok" i], button[aria-label*="Explain this post" i]';
+  const bookmarkSelector = '[data-testid="bookmark"], [data-testid="removeBookmark"]';
   const articles = document.querySelectorAll('article[data-testid="tweet"]');
   for (const article of articles) {
     if (article.querySelector(`[${QC_BTN_ATTR}="x"]`)) continue;
@@ -524,22 +564,47 @@ function scanX(): void {
       groups.find(
         (g) =>
           g.querySelector(
-            '[data-testid="reply"], [data-testid="retweet"], [data-testid="unretweet"], [data-testid="like"], [data-testid="unlike"], [data-testid="bookmark"], [data-testid="removeBookmark"]'
+            `[data-testid="reply"], [data-testid="retweet"], [data-testid="unretweet"], [data-testid="like"], [data-testid="unlike"], ${bookmarkSelector}, ${grokSelector}`
           ) !== null
-      ) ||
-      groups[groups.length - 1] ||
-      article.querySelector('[data-testid="caret"]')?.parentElement;
-    if (!actionBar || actionBar.querySelector(`[${QC_BTN_ATTR}="x"]`)) continue;
+      ) || groups[groups.length - 1];
 
-    const btn = createInlineTriggerButton('x', '✦ Check', (buttonEl) => {
-      const target = extractXTweet(article);
-      if (!target) {
-        showInlineToast('No readable text found in this post.');
-        return;
+    const makeBtn = () =>
+      createInlineTriggerButton('x', (buttonEl) => {
+        const target = extractXTweet(article);
+        if (!target) {
+          showInlineToast('No readable text found in this post.');
+          return;
+        }
+        openPopoverForTarget(target, buttonEl);
+      });
+
+    if (actionBar) {
+      const grokBtn = actionBar.querySelector(grokSelector);
+      if (grokBtn) {
+        const { container, slot } = findSlotInContainer(grokBtn, actionBar);
+        container.insertBefore(makeBtn(), slot.nextSibling);
+        continue;
       }
-      openPopoverForTarget(target, buttonEl);
-    });
-    actionBar.appendChild(btn);
+      const bookmarkBtn = actionBar.querySelector(bookmarkSelector);
+      if (bookmarkBtn) {
+        const { container, slot } = findSlotInContainer(bookmarkBtn, actionBar);
+        container.insertBefore(makeBtn(), slot);
+        continue;
+      }
+      actionBar.appendChild(makeBtn());
+      continue;
+    }
+
+    const articleGrokBtn = article.querySelector(grokSelector);
+    if (articleGrokBtn?.parentElement) {
+      articleGrokBtn.parentElement.insertBefore(makeBtn(), articleGrokBtn.nextSibling);
+      continue;
+    }
+
+    const caretBtn = article.querySelector('[data-testid="caret"]');
+    if (caretBtn?.parentElement) {
+      caretBtn.parentElement.insertBefore(makeBtn(), caretBtn);
+    }
   }
 }
 
@@ -596,7 +661,7 @@ function scanLinkedIn(): void {
     );
     if (!actionBar || actionBar.querySelector(`[${QC_BTN_ATTR}="linkedin"]`)) continue;
 
-    const btn = createInlineTriggerButton('linkedin', '✦ Check', (buttonEl) => {
+    const btn = createInlineTriggerButton('linkedin', (buttonEl) => {
       const target = extractLinkedInPost(card);
       if (!target) {
         showInlineToast('No readable text found in this post.');
@@ -650,7 +715,7 @@ function scanLinkedIn(): void {
     }
     if (!card || card.querySelector(`[${QC_BTN_ATTR}="linkedin"]`)) continue;
 
-    const btn = createInlineTriggerButton('linkedin', '✦ Check', (buttonEl) => {
+    const btn = createInlineTriggerButton('linkedin', (buttonEl) => {
       const target = extractLinkedInPost(card!);
       if (!target) {
         showInlineToast('No readable text found in this post.');
@@ -700,7 +765,7 @@ function scanReddit(): void {
       post.querySelector('.flat-list.buttons, [data-testid="post-bottom-bar"]') || post;
     if (actionBar.querySelector(`[${QC_BTN_ATTR}="reddit"]`)) continue;
 
-    const btn = createInlineTriggerButton('reddit', '✦ Check', (buttonEl) => {
+    const btn = createInlineTriggerButton('reddit', (buttonEl) => {
       const target = extractRedditPost(post);
       if (!target) return;
       openPopoverForTarget(target, buttonEl);
@@ -716,7 +781,7 @@ function scanHackerNews(): void {
     const subline = nextRow?.querySelector('.subline');
     if (!subline || subline.querySelector(`[${QC_BTN_ATTR}="hackernews"]`)) continue;
 
-    const btn = createInlineTriggerButton('hackernews', '✦ check', (buttonEl) => {
+    const btn = createInlineTriggerButton('hackernews', (buttonEl) => {
       const titleEl = story.querySelector('.titleline a') as HTMLAnchorElement | null;
       const title = cleanText(titleEl?.textContent, 240);
       if (!title) return;
@@ -739,7 +804,7 @@ function scanHackerNews(): void {
     const head = comment.querySelector('.comhead');
     if (!head || head.querySelector(`[${QC_BTN_ATTR}="hackernews"]`)) continue;
 
-    const btn = createInlineTriggerButton('hackernews', '✦ check', (buttonEl) => {
+    const btn = createInlineTriggerButton('hackernews', (buttonEl) => {
       const author = cleanText(comment.querySelector('.hnuser')?.textContent, 80) || undefined;
       const body = cleanText(comment.querySelector('.commtext')?.textContent);
       if (!body) return;
@@ -764,7 +829,7 @@ function scanGitHub(): void {
     const actions = comment.querySelector('.timeline-comment-actions');
     if (!actions || actions.querySelector(`[${QC_BTN_ATTR}="github"]`)) continue;
 
-    const btn = createInlineTriggerButton('github', '✦', (buttonEl) => {
+    const btn = createInlineTriggerButton('github', (buttonEl) => {
       const author = cleanText(comment.querySelector('.author')?.textContent, 80) || undefined;
       const body = cleanText(comment.querySelector('.comment-body')?.textContent);
       if (!body) return;
@@ -869,7 +934,10 @@ function ensureUniversalPill(): HTMLElement {
   pill.type = 'button';
   pill.className = 'qc-pill';
   pill.setAttribute('data-testid', 'gemini-universal-qc-pill');
-  pill.textContent = '✦ Quick Check';
+  pill.setAttribute('aria-label', 'Ask Gemini');
+  pill.setAttribute('data-tip', 'Ask Gemini');
+  pill.title = 'Ask Gemini';
+  pill.appendChild(createGeminiIconSvg(16));
   pill.addEventListener('click', (e) => {
     e.preventDefault();
     e.stopPropagation();
@@ -906,7 +974,7 @@ function showUniversalPillForBlock(block: Element): void {
   const margin = 10;
   const vw = window.innerWidth || 1024;
   const vh = window.innerHeight || 768;
-  const pillW = 112;
+  const pillW = 34;
   const left = Math.max(margin, Math.min(vw - pillW - margin, rect.right - pillW - 8));
   const top = Math.max(margin, Math.min(vh - 36, rect.top + 8));
   pill.style.left = `${Math.round(left)}px`;
@@ -915,7 +983,7 @@ function showUniversalPillForBlock(block: Element): void {
 
 function handlePointerMove(e: Event): void {
   if (!universalEnabled || shouldSuppressOnHost()) return;
-  if (detectPlatform() !== null && document.querySelector(`[${QC_BTN_ATTR}]`) !== null) return;
+  if (detectPlatform() !== null) return;
   if (popoverEl && popoverEl.style.display === 'flex') return;
 
   const path = typeof e.composedPath === 'function' ? e.composedPath() : [];

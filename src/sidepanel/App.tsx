@@ -20,35 +20,49 @@ export function App() {
       new URLSearchParams(window.location.search).get('detached') === '1',
     []
   );
+  const isEmbedded = useMemo(
+    () =>
+      typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).get('embedded') === '1',
+    []
+  );
 
-  const handleToggleDetach = useCallback(() => {
-    if (typeof chrome === 'undefined') return;
-    if (!isDetached) {
-      chrome.runtime
-        ?.sendMessage({
-          type: 'OPEN_DETACHED_POPUP',
-          conversationId: agent.activeConversationId ?? undefined,
-        })
-        .then((res: { ok?: boolean } | undefined) => {
-          if (res?.ok) {
-            window.close();
-          } else {
-            agent.showNotice('error', 'Could not open detached popup window.');
-          }
-        })
-        .catch(() => {
-          agent.showNotice('error', 'Could not open detached popup window.');
-        });
+  const closeCurrentSurface = useCallback(() => {
+    if (isEmbedded) {
+      chrome.runtime?.sendMessage({ type: 'CLOSE_EMBEDDED_PANEL' }).catch(() => {});
       return;
     }
+    window.close();
+  }, [isEmbedded]);
 
+  const handlePopOutToPopup = useCallback(() => {
+    if (typeof chrome === 'undefined') return;
+    chrome.runtime
+      ?.sendMessage({
+        type: 'OPEN_DETACHED_POPUP',
+        conversationId: agent.activeConversationId ?? undefined,
+      })
+      .then((res: { ok?: boolean } | undefined) => {
+        if (res?.ok) {
+          closeCurrentSurface();
+        } else {
+          agent.showNotice('error', 'Could not open detached popup window.');
+        }
+      })
+      .catch(() => {
+        agent.showNotice('error', 'Could not open detached popup window.');
+      });
+  }, [agent.activeConversationId, agent.showNotice, closeCurrentSurface]);
+
+  const handleAttachToSidePanel = useCallback(() => {
+    if (typeof chrome === 'undefined') return;
     const windowId = agent.activeTab?.windowId ?? agent.lastNormalWindowId;
     if (typeof windowId === 'number' && windowId > 0 && chrome.sidePanel?.open) {
       chrome.sidePanel
         .open({ windowId })
         .then(() => {
           chrome.windows?.update?.(windowId, { focused: true }).catch(() => {});
-          window.close();
+          closeCurrentSurface();
         })
         .catch(() => {
           agent.showNotice(
@@ -64,7 +78,7 @@ export function App() {
       .then((win) => {
         if (typeof win?.id === 'number' && chrome.sidePanel?.open) {
           return chrome.sidePanel.open({ windowId: win.id }).then(() => {
-            window.close();
+            closeCurrentSurface();
           });
         }
         agent.showNotice(
@@ -79,9 +93,9 @@ export function App() {
           'Press Alt+G in your browser window to reopen the docked Side Panel.'
         );
       });
-  }, [agent.activeConversationId, agent.activeTab?.windowId, agent.lastNormalWindowId, agent.showNotice, isDetached]);
+  }, [agent.activeTab?.windowId, agent.lastNormalWindowId, agent.showNotice, closeCurrentSurface]);
 
-  const handleMinimizeToQuickCard = useCallback(() => {
+  const handleMinimizeToFloatingBox = useCallback(() => {
     if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) return;
     chrome.runtime
       .sendMessage({
@@ -148,8 +162,9 @@ export function App() {
         onSelectDrawer={setActiveDrawer}
         onNewChat={agent.newChat}
         isDetached={isDetached}
-        onToggleDetach={handleToggleDetach}
-        onMinimizeToQuickCard={handleMinimizeToQuickCard}
+        onDetachToPopup={isDetached ? undefined : handlePopOutToPopup}
+        onAttachToSidePanel={isDetached || isEmbedded ? handleAttachToSidePanel : undefined}
+        onMinimizeToQuickCard={isEmbedded ? undefined : handleMinimizeToFloatingBox}
       />
 
       {agent.actionNotice && (

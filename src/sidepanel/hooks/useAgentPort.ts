@@ -26,12 +26,12 @@ import type {
   WorkflowShortcut,
 } from '../../shared/types';
 
-function applyThemeToDocument(theme: ExtensionSettings['theme']): void {
+function applyThemeToDocument(theme: ExtensionSettings['theme'], forceDark = false): void {
   if (typeof document === 'undefined') return;
   const prefersDark =
     typeof window !== 'undefined' &&
     window.matchMedia?.('(prefers-color-scheme: dark)').matches;
-  const isDark = theme === 'dark' || (theme === 'system' && prefersDark);
+  const isDark = forceDark || theme === 'dark' || (theme === 'system' && prefersDark);
   document.documentElement.classList.toggle('dark', isDark);
 }
 
@@ -129,9 +129,16 @@ export function useAgentPort() {
     }
   }, []);
 
+  const isEmbedded = useMemo(
+    () =>
+      typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).get('embedded') === '1',
+    []
+  );
+
   useEffect(() => {
-    applyThemeToDocument(settings.theme);
-  }, [settings.theme]);
+    applyThemeToDocument(settings.theme, isEmbedded);
+  }, [settings.theme, isEmbedded]);
 
   useEffect(() => {
     let disposed = false;
@@ -152,6 +159,7 @@ export function useAgentPort() {
           post({
             type: 'SEND_MESSAGE',
             text: action.prompt,
+            title: action.title,
             mode: action.mode ?? snapshotSettings?.defaultMode ?? prefs.mode,
             model: snapshotSettings?.model ?? prefs.model,
             webModel: snapshotSettings?.webModel ?? prefs.webModel,
@@ -163,6 +171,10 @@ export function useAgentPort() {
               snapshotSettings?.autoAttachPageContext ?? prefs.autoAttachPageContext,
           });
         } else {
+          if (action.startNewChat) {
+            setActiveConversationId(null);
+            post({ type: 'SET_ACTIVE_CONVERSATION', conversationId: null });
+          }
           setComposerText(action.prompt);
         }
       }

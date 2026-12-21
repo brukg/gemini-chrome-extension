@@ -348,7 +348,9 @@ export interface ActiveRunInfo {
 export interface QueuedPanelAction {
   id: string;
   prompt?: string;
+  title?: string;
   autoSend?: boolean;
+  startNewChat?: boolean;
   attachScreenshot?: boolean;
   mode?: AgentMode;
   createdAt: number;
@@ -393,6 +395,7 @@ export type PanelToBackgroundMessage =
       type: 'SEND_MESSAGE';
       conversationId?: string;
       text: string;
+      title?: string;
       mode: AgentMode;
       model: string;
       webModel?: string;
@@ -480,21 +483,8 @@ export type ContentRequest =
       universalEnabled: boolean;
       displayMode?: QuickCheckDisplayMode;
     }
-  | {
-      type: 'SHOW_QUICK_CARD_CONVERSATION';
-      conversationId: string;
-      title: string;
-      messages: Array<{ role: 'user' | 'model'; text: string; error?: string }>;
-      activeRunId?: string;
-    }
-  | {
-      type: 'SELECTION_INLINE_UPDATE';
-      runId: string;
-      conversationId?: string;
-      status: 'streaming' | 'done' | 'error';
-      text: string;
-      error?: string;
-    };
+  | { type: 'OPEN_EMBEDDED_PANEL' }
+  | { type: 'HIDE_EMBEDDED_PANEL' };
 
 export interface ContentResponse<T = Record<string, unknown>> {
   ok: boolean;

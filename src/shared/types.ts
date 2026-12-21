@@ -366,6 +366,7 @@ export interface ExtensionStateSnapshot {
   scheduleLogs: ScheduleRunLog[];
   activeTab: TabInfo | null;
   openTabs: TabInfo[];
+  lastNormalWindowId?: number | null;
   activeRun: ActiveRunInfo | null;
   pendingApproval: PendingApproval | null;
   pendingHandoff: HumanHandoffRequest | null;

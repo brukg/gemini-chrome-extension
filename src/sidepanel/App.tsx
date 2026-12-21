@@ -32,20 +32,30 @@ export function App() {
         .then((res: { ok?: boolean } | undefined) => {
           if (res?.ok) {
             window.close();
+          } else {
+            agent.showNotice('error', 'Could not open detached popup window.');
           }
         })
-        .catch(() => {});
+        .catch(() => {
+          agent.showNotice('error', 'Could not open detached popup window.');
+        });
       return;
     }
 
-    const windowId = agent.activeTab?.windowId;
+    const windowId = agent.activeTab?.windowId ?? agent.lastNormalWindowId;
     if (typeof windowId === 'number' && windowId > 0 && chrome.sidePanel?.open) {
       chrome.sidePanel
         .open({ windowId })
         .then(() => {
+          chrome.windows?.update?.(windowId, { focused: true }).catch(() => {});
           window.close();
         })
-        .catch(() => {});
+        .catch(() => {
+          agent.showNotice(
+            'info',
+            'Press Alt+G in your browser window to reopen the docked Side Panel.'
+          );
+        });
       return;
     }
 
@@ -57,10 +67,19 @@ export function App() {
             window.close();
           });
         }
+        agent.showNotice(
+          'info',
+          'Press Alt+G in your browser window to reopen the docked Side Panel.'
+        );
         return undefined;
       })
-      .catch(() => {});
-  }, [agent.activeConversationId, agent.activeTab?.windowId, isDetached]);
+      .catch(() => {
+        agent.showNotice(
+          'info',
+          'Press Alt+G in your browser window to reopen the docked Side Panel.'
+        );
+      });
+  }, [agent.activeConversationId, agent.activeTab?.windowId, agent.lastNormalWindowId, agent.showNotice, isDetached]);
 
   const handleMinimizeToQuickCard = useCallback(() => {
     if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) return;
@@ -74,8 +93,10 @@ export function App() {
           window.close();
         }
       })
-      .catch(() => {});
-  }, [agent.activeConversationId]);
+      .catch(() => {
+        agent.showNotice('error', 'Could not move chat to the active page.');
+      });
+  }, [agent.activeConversationId, agent.showNotice]);
 
   useEffect(() => {
     if (agent.recordedDraftSteps && agent.recordedDraftSteps.length > 0) {
@@ -130,6 +151,27 @@ export function App() {
         onToggleDetach={handleToggleDetach}
         onMinimizeToQuickCard={handleMinimizeToQuickCard}
       />
+
+      {agent.actionNotice && (
+        <div
+          data-testid="action-notice-banner"
+          className={`mx-3 mt-2 px-3 py-2 rounded-xl border text-xs flex items-center justify-between gap-2 ${
+            agent.actionNotice.level === 'error'
+              ? 'border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/60 text-red-700 dark:text-red-200'
+              : 'border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/50 text-blue-800 dark:text-blue-200'
+          }`}
+        >
+          <span>{agent.actionNotice.message}</span>
+          <button
+            type="button"
+            aria-label="Dismiss notice"
+            onClick={agent.dismissActionNotice}
+            className="p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {activeDrawer === 'chat' && (
         <>
@@ -223,27 +265,6 @@ export function App() {
             onDecideApproval={agent.decideApproval}
             onResolveHandoff={agent.resolveHandoff}
           />
-
-          {agent.actionNotice && (
-            <div
-              data-testid="action-notice-banner"
-              className={`mx-3 mb-2 px-3 py-2 rounded-xl border text-xs flex items-center justify-between gap-2 ${
-                agent.actionNotice.level === 'error'
-                  ? 'border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/60 text-red-700 dark:text-red-200'
-                  : 'border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/50 text-blue-800 dark:text-blue-200'
-              }`}
-            >
-              <span>{agent.actionNotice.message}</span>
-              <button
-                type="button"
-                aria-label="Dismiss notice"
-                onClick={agent.dismissActionNotice}
-                className="p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          )}
 
           <Composer
             authProvider={agent.settings.authProvider}

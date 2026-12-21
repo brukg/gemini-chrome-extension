@@ -302,10 +302,12 @@ describe('quick-check content adapters', () => {
     const shadow = getShadowRoot();
     const toggle = shadow.querySelector('[data-testid="qc-popup-toggle"]') as HTMLButtonElement;
     expect(toggle.classList.contains('is-active')).toBe(true);
+    expect(toggle.textContent).toBe('Popup: On');
 
     // Override back to inline for this click
     toggle.click();
     expect(toggle.classList.contains('is-active')).toBe(false);
+    expect(toggle.textContent).toBe('Popup: Off');
 
     (shadow.querySelector('[data-testid="qc-action-summarize"]') as HTMLButtonElement).click();
     await Promise.resolve();

@@ -163,6 +163,16 @@ async function buildStateSnapshot(): Promise<ExtensionStateSnapshot> {
   ]);
 
   currentSettingsCache = settings;
+  let lastNormalWindowId: number | null =
+    typeof activeTab?.windowId === 'number' && activeTab.windowId > 0
+      ? activeTab.windowId
+      : null;
+  if (lastNormalWindowId === null && chrome.windows?.getLastFocused) {
+    const win = await chrome.windows.getLastFocused({ windowTypes: ['normal'] }).catch(() => null);
+    if (typeof win?.id === 'number') {
+      lastNormalWindowId = win.id;
+    }
+  }
   const activeConversationId =
     activeRunInfo?.conversationId &&
     conversations.some((c) => c.id === activeRunInfo?.conversationId)
@@ -183,6 +193,7 @@ async function buildStateSnapshot(): Promise<ExtensionStateSnapshot> {
     scheduleLogs,
     activeTab,
     openTabs,
+    lastNormalWindowId,
     activeRun: activeRunInfo,
     pendingApproval: pendingApprovalState?.approval ?? null,
     pendingHandoff: pendingHandoffState?.handoff ?? null,
@@ -1536,6 +1547,9 @@ function setupLifecycleListeners(): void {
             activeRunId:
               activeRunInfo?.conversationId === conv.id ? activeRunInfo.runId : undefined,
           });
+          if (typeof tab.windowId === 'number' && tab.windowId > 0) {
+            await chrome.windows?.update?.(tab.windowId, { focused: true }).catch(() => {});
+          }
           sendResponse({ ok: true, tabId: tab.id });
         } catch {
           broadcast({

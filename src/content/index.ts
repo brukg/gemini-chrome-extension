@@ -12,7 +12,7 @@ import {
   waitForCondition,
 } from './actions';
 import { getCapturedConsoleLogs, installConsoleCapture } from './console-capture';
-import { captureDomSnapshot, extractPageText } from './dom-snapshot';
+import { captureDomSnapshot, extractPageText, OVERLAY_ROOT_ID } from './dom-snapshot';
 import { setAgentActiveOverlay, setSetOfMarkBadges, startRegionSelection } from './overlay';
 import { installQuickCheck, setQuickCheckConfig } from './quick-check';
 import { startWorkflowRecording, stopWorkflowRecording } from './recorder';
@@ -173,6 +173,7 @@ async function handleContentRequest(req: ContentRequest): Promise<ContentRespons
 
 if (!window.__GEMINI_CHROME_EXT_LOADED__) {
   window.__GEMINI_CHROME_EXT_LOADED__ = true;
+  document.getElementById(OVERLAY_ROOT_ID)?.remove();
   installConsoleCapture();
   installSelectionToolbar();
   installQuickCheck();

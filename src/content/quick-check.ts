@@ -334,12 +334,14 @@ function ensurePopover(): HTMLElement {
   popupToggle.type = 'button';
   popupToggle.className = 'qc-popup-toggle';
   popupToggle.setAttribute('data-testid', 'qc-popup-toggle');
-  popupToggle.textContent = '↗ Popup';
+  popupToggle.textContent = isPopupModeEffective() ? 'Popup: On' : 'Popup: Off';
   popupToggle.title = 'Open result in a detached popup window';
   popupToggle.addEventListener('click', (e) => {
     e.stopPropagation();
     popupModeOverride = !isPopupModeEffective();
-    popupToggle.classList.toggle('is-active', isPopupModeEffective());
+    const active = isPopupModeEffective();
+    popupToggle.classList.toggle('is-active', active);
+    popupToggle.textContent = active ? 'Popup: On' : 'Popup: Off';
   });
   header.appendChild(popupToggle);
 
@@ -398,7 +400,9 @@ function openPopoverForTarget(target: QuickCheckTarget, anchor: HTMLElement): vo
 
   const popupToggle = pop.querySelector('[data-testid="qc-popup-toggle"]');
   if (popupToggle) {
-    popupToggle.classList.toggle('is-active', isPopupModeEffective());
+    const active = isPopupModeEffective();
+    popupToggle.classList.toggle('is-active', active);
+    popupToggle.textContent = active ? 'Popup: On' : 'Popup: Off';
   }
 
   pop.style.display = 'flex';
@@ -472,7 +476,11 @@ function extractXTweet(article: Element): QuickCheckTarget | null {
   const timestamp = timeEl?.getAttribute('datetime') || cleanText(timeEl?.textContent, 40) || undefined;
 
   const tweetTextEls = Array.from(article.querySelectorAll('[data-testid="tweetText"]'));
-  const mainText = cleanText(tweetTextEls[0]?.textContent);
+  const mainText =
+    cleanText(tweetTextEls[0]?.textContent) ||
+    cleanText(
+      article.querySelector('[data-testid="card.wrapper"], [data-testid="cardPoll"]')?.textContent
+    );
   const quotedText = tweetTextEls[1] ? cleanText(tweetTextEls[1].textContent, 1500) : undefined;
 
   const altTexts = Array.from(article.querySelectorAll('img[alt]'))

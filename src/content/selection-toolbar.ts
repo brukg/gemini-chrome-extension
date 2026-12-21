@@ -35,6 +35,23 @@ const ACTION_LABELS: Record<SelectionToolbarAction, string> = {
   rewrite: 'Rewrite',
 };
 
+const ICON_EXPAND =
+  '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>';
+const ICON_COMPACT =
+  '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>';
+const ICON_POPOUT =
+  '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>';
+const ICON_COPY =
+  '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+const ICON_CHECK =
+  '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
+const ICON_CLOSE =
+  '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+const ICON_SEND =
+  '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>';
+const ICON_STOP =
+  '<svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor"><rect x="4" y="4" width="16" height="16" rx="2"/></svg>';
+
 let toolbarEnabled = true;
 let installed = false;
 let toolbarEl: HTMLElement | null = null;
@@ -173,45 +190,50 @@ function ensureInlineStyles(): void {
       position: fixed;
       bottom: 64px;
       right: 20px;
-      width: min(410px, calc(100vw - 32px));
+      width: min(420px, calc(100vw - 32px));
       max-height: min(500px, calc(100vh - 96px));
       display: none;
       flex-direction: column;
-      background: rgba(15, 23, 42, 0.97);
+      background: rgba(15, 23, 42, 0.95);
       color: #f8fafc;
-      border: 1px solid rgba(129, 140, 248, 0.45);
-      border-radius: 14px;
-      box-shadow: 0 18px 42px rgba(0, 0, 0, 0.45);
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      border-radius: 16px;
+      box-shadow: 0 24px 56px -12px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.06);
       pointer-events: auto;
       z-index: 2147483647;
       overflow: hidden;
-      backdrop-filter: blur(10px);
+      backdrop-filter: blur(16px);
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      font-size: 12.5px;
-      line-height: 1.5;
+      font-size: 13px;
+      line-height: 1.6;
+      transition: width 160ms ease, height 160ms ease;
     }
     .sel-card.is-expanded {
-      width: min(560px, calc(100vw - 32px));
-      max-height: min(78vh, calc(100vh - 48px));
+      width: min(680px, calc(100vw - 40px));
+      height: min(76vh, calc(100vh - 80px));
+      max-height: min(76vh, calc(100vh - 80px));
+    }
+    .sel-card.is-dragging {
+      transition: none;
     }
     .sel-card-header {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      padding: 9px 12px;
-      border-bottom: 1px solid rgba(148, 163, 184, 0.2);
-      background: rgba(30, 41, 59, 0.92);
+      padding: 10px 10px 10px 14px;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+      background: rgba(30, 41, 59, 0.68);
       font-weight: 600;
-      font-size: 12px;
+      font-size: 12.5px;
       cursor: move;
       user-select: none;
     }
     .sel-card-title {
       display: inline-flex;
       align-items: center;
-      gap: 6px;
-      color: #e2e8f0;
+      gap: 7px;
+      color: #f1f5f9;
       min-width: 0;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -220,25 +242,58 @@ function ensureInlineStyles(): void {
     .sel-card-actions {
       display: inline-flex;
       align-items: center;
-      gap: 4px;
+      gap: 2px;
       flex-shrink: 0;
     }
     .sel-icon-btn {
-      background: rgba(51, 65, 85, 0.7);
-      border: 1px solid rgba(148, 163, 184, 0.25);
-      color: #e2e8f0;
-      border-radius: 6px;
-      padding: 2px 7px;
-      font-size: 11px;
-      font-weight: 500;
+      position: relative;
+      width: 28px;
+      height: 28px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: transparent;
+      border: 0;
+      color: #94a3b8;
+      border-radius: 7px;
+      padding: 0;
       cursor: pointer;
+      transition: background 120ms ease, color 120ms ease;
     }
     .sel-icon-btn:hover {
-      background: rgba(99, 102, 241, 0.45);
-      color: #fff;
+      background: rgba(148, 163, 184, 0.16);
+      color: #f8fafc;
+    }
+    .sel-icon-btn.is-copied {
+      color: #34d399;
+    }
+    .sel-icon-btn[data-tip]::after {
+      content: attr(data-tip);
+      position: absolute;
+      top: calc(100% + 6px);
+      right: 0;
+      background: #020617;
+      color: #f1f5f9;
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      border-radius: 6px;
+      padding: 3px 7px;
+      font-size: 11px;
+      font-weight: 500;
+      line-height: 1.3;
+      white-space: nowrap;
+      pointer-events: none;
+      opacity: 0;
+      transform: translateY(-2px);
+      transition: opacity 120ms ease, transform 120ms ease;
+      z-index: 10;
+    }
+    .sel-icon-btn[data-tip]:hover::after,
+    .sel-icon-btn[data-tip]:focus-visible::after {
+      opacity: 1;
+      transform: translateY(0);
     }
     .sel-card-body {
-      padding: 10px 12px;
+      padding: 14px 16px;
       overflow-y: auto;
       word-break: break-word;
       color: #f1f5f9;
@@ -247,6 +302,18 @@ function ensureInlineStyles(): void {
       display: flex;
       flex-direction: column;
       gap: 10px;
+      font-size: 13px;
+      line-height: 1.6;
+    }
+    .sel-card-body::-webkit-scrollbar {
+      width: 6px;
+    }
+    .sel-card-body::-webkit-scrollbar-thumb {
+      background: rgba(148, 163, 184, 0.28);
+      border-radius: 9999px;
+    }
+    .sel-card-body::-webkit-scrollbar-track {
+      background: transparent;
     }
     .sel-card-body.is-error {
       color: #fca5a5;
@@ -359,93 +426,73 @@ function ensureInlineStyles(): void {
       font-weight: 600;
     }
     .sel-card-footer {
-      padding: 8px 10px;
-      border-top: 1px solid rgba(148, 163, 184, 0.16);
-      background: rgba(15, 23, 42, 0.95);
-      display: flex;
-      flex-direction: column;
-      gap: 5px;
+      padding: 10px 12px 12px;
+      border-top: 1px solid rgba(148, 163, 184, 0.12);
+      background: rgba(15, 23, 42, 0.92);
     }
-    .sel-followup-row {
+    .sel-composer {
       display: flex;
       gap: 6px;
       align-items: center;
+      padding: 4px 5px 4px 14px;
+      border-radius: 9999px;
+      background: rgba(30, 41, 59, 0.86);
+      border: 1px solid rgba(148, 163, 184, 0.24);
+      transition: border-color 150ms ease, box-shadow 150ms ease, background 150ms ease;
     }
-    .sel-followup-input {
+    .sel-composer:focus-within {
+      border-color: rgba(129, 140, 248, 0.85);
+      box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.18);
+      background: rgba(30, 41, 59, 0.98);
+    }
+    .sel-followup-input,
+    .sel-ask-input {
       flex: 1;
       min-width: 0;
-      background: rgba(30, 41, 59, 0.95);
+      background: transparent;
       color: #f8fafc;
-      border: 1px solid rgba(148, 163, 184, 0.35);
-      border-radius: 8px;
-      padding: 6px 9px;
-      font-size: 12px;
+      border: 0;
+      padding: 5px 2px;
+      font-size: 13px;
       outline: none;
     }
-    .sel-followup-input:focus {
-      border-color: #818cf8;
+    .sel-followup-input::placeholder,
+    .sel-ask-input::placeholder {
+      color: #64748b;
     }
-    .sel-followup-btn {
-      background: linear-gradient(135deg, #2563eb, #6366f1);
+    .sel-followup-btn,
+    .sel-ask-send {
+      width: 28px;
+      height: 28px;
+      border-radius: 9999px;
+      background: linear-gradient(135deg, #3b82f6, #6366f1);
       color: #fff;
       border: 0;
-      border-radius: 8px;
-      padding: 6px 11px;
-      font-size: 11.5px;
-      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
       cursor: pointer;
-      white-space: nowrap;
+      transition: transform 120ms ease, opacity 120ms ease;
     }
     .sel-followup-btn.is-stop {
-      background: #dc2626;
+      background: #ef4444;
     }
-    .sel-followup-btn:hover { opacity: 0.92; }
-    .sel-card-hint {
-      font-size: 10px;
-      color: #94a3b8;
-      display: flex;
-      justify-content: space-between;
+    .sel-followup-btn:hover,
+    .sel-ask-send:hover {
+      opacity: 0.94;
+      transform: scale(1.04);
     }
     .sel-ask-quote {
-      font-size: 11px;
+      font-size: 12px;
       color: #cbd5e1;
       border-left: 2px solid #818cf8;
-      padding-left: 8px;
-      margin-bottom: 8px;
+      padding-left: 10px;
+      margin-bottom: 10px;
       max-height: 54px;
       overflow: hidden;
       text-overflow: ellipsis;
     }
-    .sel-ask-row {
-      display: flex;
-      gap: 6px;
-      align-items: center;
-    }
-    .sel-ask-input {
-      flex: 1;
-      min-width: 0;
-      background: rgba(30, 41, 59, 0.95);
-      color: #f8fafc;
-      border: 1px solid rgba(148, 163, 184, 0.35);
-      border-radius: 8px;
-      padding: 7px 10px;
-      font-size: 12px;
-      outline: none;
-    }
-    .sel-ask-input:focus {
-      border-color: #818cf8;
-    }
-    .sel-ask-send {
-      background: linear-gradient(135deg, #2563eb, #6366f1);
-      color: #fff;
-      border: 0;
-      border-radius: 8px;
-      padding: 7px 12px;
-      font-size: 12px;
-      font-weight: 600;
-      cursor: pointer;
-    }
-    .sel-ask-send:hover { opacity: 0.92; }
   `;
   root.appendChild(style);
 }
@@ -453,12 +500,16 @@ function ensureInlineStyles(): void {
 function syncFollowupControls(): void {
   if (!followupSendBtnEl) return;
   if (isInlineStreaming) {
-    followupSendBtnEl.textContent = 'Stop';
+    followupSendBtnEl.innerHTML = ICON_STOP;
     followupSendBtnEl.classList.add('is-stop');
+    followupSendBtnEl.setAttribute('aria-label', 'Stop generating');
+    followupSendBtnEl.setAttribute('title', 'Stop');
     followupSendBtnEl.setAttribute('data-testid', 'gemini-inline-stop');
   } else {
-    followupSendBtnEl.textContent = 'Send';
+    followupSendBtnEl.innerHTML = ICON_SEND;
     followupSendBtnEl.classList.remove('is-stop');
+    followupSendBtnEl.setAttribute('aria-label', 'Send follow-up');
+    followupSendBtnEl.setAttribute('title', 'Send');
     followupSendBtnEl.setAttribute('data-testid', 'gemini-inline-followup-send');
   }
 }
@@ -522,6 +573,7 @@ function submitInlineFollowup(): void {
   followupInputEl.value = '';
   inlineTurns.push({ role: 'user', text: question });
   inlineTurns.push({ role: 'model', text: '' });
+  activeInlineRunId = null;
   isInlineStreaming = true;
   syncFollowupControls();
   renderInlineTurns();
@@ -535,8 +587,14 @@ function submitInlineFollowup(): void {
       })
       .then((res: { ok?: boolean; inlineRunId?: string } | undefined) => {
         if (!res?.ok || !res.inlineRunId) {
+          const last = inlineTurns[inlineTurns.length - 1];
+          if (last?.role === 'model') {
+            last.isError = true;
+            last.text = 'Could not send follow-up. Refresh the tab or try again.';
+          }
           isInlineStreaming = false;
           syncFollowupControls();
+          renderInlineTurns();
           return;
         }
         activeInlineRunId = res.inlineRunId;
@@ -546,8 +604,14 @@ function submitInlineFollowup(): void {
         }
       })
       .catch(() => {
+        const last = inlineTurns[inlineTurns.length - 1];
+        if (last?.role === 'model') {
+          last.isError = true;
+          last.text = 'Extension updated - refresh this tab to reconnect.';
+        }
         isInlineStreaming = false;
         syncFollowupControls();
+        renderInlineTurns();
         showToast('Extension updated - refresh this tab to reconnect');
       });
   }
@@ -563,6 +627,7 @@ function makeHeaderDraggable(header: HTMLElement, card: HTMLElement): void {
     const origLeft = rect.left;
     const origTop = rect.top;
 
+    card.classList.add('is-dragging');
     card.style.right = 'auto';
     card.style.bottom = 'auto';
     card.style.left = `${Math.round(origLeft)}px`;
@@ -581,6 +646,7 @@ function makeHeaderDraggable(header: HTMLElement, card: HTMLElement): void {
     };
 
     const onUp = () => {
+      card.classList.remove('is-dragging');
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
     };
@@ -613,19 +679,41 @@ function ensureResultCard(): void {
   expandBtn.type = 'button';
   expandBtn.className = 'sel-icon-btn';
   expandBtn.setAttribute('data-testid', 'gemini-selection-expand');
-  expandBtn.textContent = 'Expand';
+  expandBtn.setAttribute('aria-label', 'Expand');
+  expandBtn.setAttribute('data-tip', 'Expand');
+  expandBtn.setAttribute('title', 'Expand');
+  expandBtn.innerHTML = ICON_EXPAND;
   expandBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     isCardExpanded = !isCardExpanded;
     card.classList.toggle('is-expanded', isCardExpanded);
-    expandBtn.textContent = isCardExpanded ? 'Compact' : 'Expand';
+    const label = isCardExpanded ? 'Compact' : 'Expand';
+    expandBtn.innerHTML = isCardExpanded ? ICON_COMPACT : ICON_EXPAND;
+    expandBtn.setAttribute('aria-label', label);
+    expandBtn.setAttribute('data-tip', label);
+    expandBtn.setAttribute('title', label);
+    if (card.style.left || card.style.top) {
+      const margin = 8;
+      const vw = window.innerWidth || 1024;
+      const vh = window.innerHeight || 768;
+      const rect = card.getBoundingClientRect();
+      const width = card.offsetWidth || rect.width || 420;
+      const height = card.offsetHeight || rect.height || 300;
+      const curLeft = Number.parseFloat(card.style.left) || rect.left;
+      const curTop = Number.parseFloat(card.style.top) || rect.top;
+      card.style.left = `${Math.round(Math.max(margin, Math.min(vw - width - margin, curLeft)))}px`;
+      card.style.top = `${Math.round(Math.max(margin, Math.min(vh - Math.min(height, vh - margin * 2) - margin, curTop)))}px`;
+    }
   });
 
   const popoutBtn = document.createElement('button');
   popoutBtn.type = 'button';
   popoutBtn.className = 'sel-icon-btn';
   popoutBtn.setAttribute('data-testid', 'gemini-selection-popout');
-  popoutBtn.textContent = 'Pop out';
+  popoutBtn.setAttribute('aria-label', 'Pop out to window');
+  popoutBtn.setAttribute('data-tip', 'Pop out');
+  popoutBtn.setAttribute('title', 'Pop out to window');
+  popoutBtn.innerHTML = ICON_POPOUT;
   popoutBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     const targetConvId = activeInlineConversationId || undefined;
@@ -635,24 +723,39 @@ function ensureResultCard(): void {
           type: 'OPEN_DETACHED_POPUP',
           conversationId: targetConvId,
         })
-        .catch(() => {});
+        .then((res: { ok?: boolean } | undefined) => {
+          if (res?.ok) {
+            hideResultCard({ abort: false });
+          } else {
+            showToast('Could not open popup window - refresh this tab and try again');
+          }
+        })
+        .catch(() => {
+          showToast('Could not open popup window - refresh this tab and try again');
+        });
     }
-    hideResultCard({ abort: false });
   });
 
   const copyBtn = document.createElement('button');
   copyBtn.type = 'button';
   copyBtn.className = 'sel-icon-btn';
   copyBtn.setAttribute('data-testid', 'gemini-selection-copy');
-  copyBtn.textContent = 'Copy';
+  copyBtn.setAttribute('aria-label', 'Copy response');
+  copyBtn.setAttribute('data-tip', 'Copy');
+  copyBtn.setAttribute('title', 'Copy response');
+  copyBtn.innerHTML = ICON_COPY;
   copyBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     if (!activeInlineText) return;
     void copyTextSafely(activeInlineText).then((ok) => {
       if (!ok) return;
-      copyBtn.textContent = 'Copied';
+      copyBtn.innerHTML = ICON_CHECK;
+      copyBtn.classList.add('is-copied');
+      copyBtn.setAttribute('data-tip', 'Copied');
       setTimeout(() => {
-        copyBtn.textContent = 'Copy';
+        copyBtn.innerHTML = ICON_COPY;
+        copyBtn.classList.remove('is-copied');
+        copyBtn.setAttribute('data-tip', 'Copy');
       }, 1400);
     });
   });
@@ -661,7 +764,10 @@ function ensureResultCard(): void {
   closeBtn.type = 'button';
   closeBtn.className = 'sel-icon-btn';
   closeBtn.setAttribute('data-testid', 'gemini-selection-close');
-  closeBtn.textContent = 'Close';
+  closeBtn.setAttribute('aria-label', 'Close');
+  closeBtn.setAttribute('data-tip', 'Close');
+  closeBtn.setAttribute('title', 'Close (Esc)');
+  closeBtn.innerHTML = ICON_CLOSE;
   closeBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     hideResultCard({ abort: true });
@@ -700,7 +806,7 @@ function ensureResultCard(): void {
   footer.className = 'sel-card-footer';
 
   const row = document.createElement('div');
-  row.className = 'sel-followup-row';
+  row.className = 'sel-composer';
 
   const input = document.createElement('input');
   input.type = 'text';
@@ -708,6 +814,7 @@ function ensureResultCard(): void {
   input.setAttribute('data-testid', 'gemini-inline-followup-input');
   input.placeholder = 'Ask a follow-up...';
   input.addEventListener('keydown', (e) => {
+    e.stopPropagation();
     if (e.key === 'Enter') {
       e.preventDefault();
       submitInlineFollowup();
@@ -716,12 +823,20 @@ function ensureResultCard(): void {
       hideResultCard({ abort: true });
     }
   });
+  input.addEventListener('keyup', (e) => {
+    e.stopPropagation();
+  });
+  input.addEventListener('keypress', (e) => {
+    e.stopPropagation();
+  });
 
   const sendBtn = document.createElement('button');
   sendBtn.type = 'button';
   sendBtn.className = 'sel-followup-btn';
   sendBtn.setAttribute('data-testid', 'gemini-inline-followup-send');
-  sendBtn.textContent = 'Send';
+  sendBtn.setAttribute('aria-label', 'Send follow-up');
+  sendBtn.setAttribute('title', 'Send');
+  sendBtn.innerHTML = ICON_SEND;
   sendBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     if (isInlineStreaming) {
@@ -733,13 +848,7 @@ function ensureResultCard(): void {
 
   row.appendChild(input);
   row.appendChild(sendBtn);
-
-  const hint = document.createElement('div');
-  hint.className = 'sel-card-hint';
-  hint.textContent = 'Drag header to move · Saved to Gemini chat history (Alt+G)';
-
   footer.appendChild(row);
-  footer.appendChild(hint);
 
   card.appendChild(header);
   card.appendChild(body);
@@ -884,7 +993,10 @@ function showAskBox(
     closeBtn.type = 'button';
     closeBtn.className = 'sel-icon-btn';
     closeBtn.setAttribute('data-testid', 'gemini-selection-ask-close');
-    closeBtn.textContent = 'Close';
+    closeBtn.setAttribute('aria-label', 'Close');
+    closeBtn.setAttribute('data-tip', 'Close');
+    closeBtn.setAttribute('title', 'Close (Esc)');
+    closeBtn.innerHTML = ICON_CLOSE;
     closeBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       hideAskBox();
@@ -899,7 +1011,7 @@ function showAskBox(
     quote.setAttribute('data-testid', 'gemini-selection-ask-quote');
 
     const row = document.createElement('div');
-    row.className = 'sel-ask-row';
+    row.className = 'sel-composer';
 
     const input = document.createElement('input');
     input.type = 'text';
@@ -911,7 +1023,9 @@ function showAskBox(
     sendBtn.type = 'button';
     sendBtn.className = 'sel-ask-send';
     sendBtn.setAttribute('data-testid', 'gemini-selection-ask-send');
-    sendBtn.textContent = 'Send';
+    sendBtn.setAttribute('aria-label', 'Send question');
+    sendBtn.setAttribute('title', 'Send');
+    sendBtn.innerHTML = ICON_SEND;
 
     const submitQuestion = () => {
       const q = input.value.trim();
@@ -934,6 +1048,7 @@ function showAskBox(
       submitQuestion();
     });
     input.addEventListener('keydown', (e) => {
+      e.stopPropagation();
       if (e.key === 'Enter') {
         e.preventDefault();
         submitQuestion();
@@ -941,6 +1056,12 @@ function showAskBox(
         e.preventDefault();
         hideAskBox();
       }
+    });
+    input.addEventListener('keyup', (e) => {
+      e.stopPropagation();
+    });
+    input.addEventListener('keypress', (e) => {
+      e.stopPropagation();
     });
 
     row.appendChild(input);

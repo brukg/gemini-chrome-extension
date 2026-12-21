@@ -282,7 +282,8 @@ describe('floating selection toolbar (all 5 buttons)', () => {
     ) as HTMLButtonElement;
     expandBtn.click();
     expect(card.classList.contains('is-expanded')).toBe(true);
-    expect(expandBtn.textContent).toBe('Compact');
+    expect(expandBtn.getAttribute('aria-label')).toBe('Compact');
+    expect(expandBtn.getAttribute('data-tip')).toBe('Compact');
 
     // Follow-up submission -> shows Stop button while streaming
     const input = host?.shadowRoot?.querySelector(
@@ -314,5 +315,51 @@ describe('floating selection toolbar (all 5 buttons)', () => {
     // Escape closes the card
     document.dispatchEvent(new KeyboardEvent('keyup', { key: 'Escape', bubbles: true }));
     expect(card.style.display).toBe('none');
+  });
+
+  it('blocks host page keydown/keyup/keypress hijacking and handles failed INLINE_FOLLOWUP cleanly', async () => {
+    const docKeyHits: string[] = [];
+    const onDocKey = (e: Event) => docKeyHits.push(e.type);
+    document.addEventListener('keydown', onDocKey);
+    document.addEventListener('keyup', onDocKey);
+    document.addEventListener('keypress', onDocKey);
+
+    try {
+      sendMessageMock.mockResolvedValueOnce({ ok: false });
+      showQuickCardConversation({
+        conversationId: 'conv_key_test',
+        title: 'Test',
+        messages: [{ role: 'model', text: 'Initial answer.' }],
+      });
+
+      const host = document.getElementById(OVERLAY_ROOT_ID);
+      const input = host?.shadowRoot?.querySelector(
+        '[data-testid="gemini-inline-followup-input"]'
+      ) as HTMLInputElement;
+      const sendBtn = host?.shadowRoot?.querySelector(
+        '[data-testid="gemini-inline-followup-send"]'
+      ) as HTMLButtonElement;
+
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true, composed: true }));
+      input.dispatchEvent(new KeyboardEvent('keypress', { key: 'j', bubbles: true, composed: true }));
+      input.dispatchEvent(new KeyboardEvent('keyup', { key: 'j', bubbles: true, composed: true }));
+      expect(docKeyHits).toEqual([]);
+
+      // Submit follow-up that fails -> displays visible error instead of hanging
+      input.value = 'Follow-up that fails';
+      sendBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const body = host?.shadowRoot?.querySelector(
+        '[data-testid="gemini-selection-result-body"]'
+      ) as HTMLElement;
+      expect(body.textContent).toContain('Could not send follow-up');
+      expect(sendBtn.getAttribute('data-testid')).toBe('gemini-inline-followup-send');
+    } finally {
+      document.removeEventListener('keydown', onDocKey);
+      document.removeEventListener('keyup', onDocKey);
+      document.removeEventListener('keypress', onDocKey);
+    }
   });
 });

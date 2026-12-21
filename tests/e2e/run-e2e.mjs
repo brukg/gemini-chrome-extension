@@ -268,9 +268,15 @@ function startMockServer() {
       let thoughtText = '';
 
       if (prompt.includes('Fact-check this post.')) {
-        replyText = '**Fact-check verdict:** Claim verified with context.\n- Grid battery costs fell.\n- Peak prices dropped 35%.';
+        replyText = '**Fact-check verdict:** Claim verified with context.\n- Grid battery costs fell.\n- Peak prices dropped 35%.\n\n```js\nconst savings = 0.35;\n```';
       } else if (prompt.includes('Give me one key takeaway')) {
         replyText = '**Follow-up:** Storage lowers evening price spikes.';
+      } else if (prompt.includes('Explain this post clearly')) {
+        replyText = '**Explanation:** Lower battery costs make evening discharge profitable.';
+      } else if (prompt.includes('Draft 3 natural, concise reply options')) {
+        replyText = '1. Great data point on Q4 grid storage.\n2. Which region saw the biggest drop?\n3. Curious how this scales into winter.';
+      } else if (prompt.includes('Is this sustainable?')) {
+        replyText = '**Answer:** Yes, manufacturing scale continues to lower costs.';
       } else if (prompt.includes('[Source: LinkedIn post]')) {
         replyText = 'LinkedIn takeaways: Key product milestone.';
       } else if (prompt.includes('Explain this clearly:')) {
@@ -835,6 +841,10 @@ async function run() {
     // 8. Quick-Check buttons (X inline Fact-check -> Pop-out to Detached Popup -> LinkedIn summary -> Universal Hover Pill)
     const xPage = await context.newPage();
     await xPage.goto(`${baseUrl}/fixture-x`, { waitUntil: 'domcontentloaded' });
+    await xPage.evaluate(() => {
+      window.__hostKeyHits = [];
+      document.addEventListener('keydown', (e) => window.__hostKeyHits.push(e.key));
+    });
     await xPage.waitForSelector('[data-gemini-qc-btn="x"]', { timeout: 10000 });
     await xPage.click('[data-gemini-qc-btn="x"]');
     await xPage.waitForFunction(
@@ -846,13 +856,19 @@ async function run() {
       null,
       { timeout: 5000 }
     );
-    const factCheckCoords = await xPage.evaluate(() => {
-      const host = document.getElementById('gemini-chrome-overlay-root');
-      const btn = host?.shadowRoot?.querySelector('[data-testid="qc-action-fact_check"]');
-      const r = btn.getBoundingClientRect();
-      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-    });
-    await xPage.mouse.click(factCheckCoords.x, factCheckCoords.y);
+    const clickShadowBtn = async (page, selector) => {
+      const coords = await page.evaluate((sel) => {
+        const host = document.getElementById('gemini-chrome-overlay-root');
+        const btn = host?.shadowRoot?.querySelector(sel);
+        if (!btn) return null;
+        const r = btn.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      }, selector);
+      assert.ok(coords, `Expected shadow button ${selector} to exist`);
+      await page.mouse.click(coords.x, coords.y);
+    };
+
+    await clickShadowBtn(xPage, '[data-testid="qc-action-fact_check"]');
     await xPage.waitForFunction(
       () => {
         const host = document.getElementById('gemini-chrome-overlay-root');
@@ -861,6 +877,7 @@ async function run() {
           body &&
             body.querySelector('strong')?.textContent?.includes('Fact-check verdict:') &&
             body.querySelectorAll('li').length === 2 &&
+            body.querySelector('.gemini-code-copy') &&
             !body.textContent.includes('**')
         );
       },
@@ -868,19 +885,56 @@ async function run() {
       { timeout: 15000 }
     );
 
-    // Send a follow-up question directly inside the on-page Quick Chat card
-    await xPage.evaluate(() => {
+    // Test Expand -> Compact (real width + height increase!), code-block Copy, and header Copy buttons
+    await saveShot(xPage, 'qc-card-compact.png');
+    const compactRect = await xPage.evaluate(() => {
       const host = document.getElementById('gemini-chrome-overlay-root');
-      const input = host?.shadowRoot?.querySelector('[data-testid="gemini-inline-followup-input"]');
-      input.value = 'Give me one key takeaway';
+      const card = host?.shadowRoot?.querySelector('[data-testid="gemini-selection-result"]');
+      const r = card.getBoundingClientRect();
+      return { width: r.width, height: r.height };
     });
-    const followupCoords = await xPage.evaluate(() => {
+    await clickShadowBtn(xPage, '[data-testid="gemini-selection-expand"]');
+    await xPage.waitForTimeout(220);
+    await saveShot(xPage, 'qc-card-expanded.png');
+    const expandedInfo = await xPage.evaluate(() => {
       const host = document.getElementById('gemini-chrome-overlay-root');
-      const btn = host?.shadowRoot?.querySelector('[data-testid="gemini-inline-followup-send"]');
-      const r = btn.getBoundingClientRect();
-      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      const card = host?.shadowRoot?.querySelector('[data-testid="gemini-selection-result"]');
+      const btn = host?.shadowRoot?.querySelector('[data-testid="gemini-selection-expand"]');
+      const r = card.getBoundingClientRect();
+      return {
+        hasClass: card?.classList.contains('is-expanded'),
+        label: btn?.getAttribute('aria-label'),
+        tip: btn?.getAttribute('data-tip'),
+        width: r.width,
+        height: r.height,
+      };
     });
-    await xPage.mouse.click(followupCoords.x, followupCoords.y);
+    assert.ok(expandedInfo.hasClass, 'Expected card to have is-expanded class');
+    assert.equal(expandedInfo.label, 'Compact');
+    assert.equal(expandedInfo.tip, 'Compact');
+    assert.ok(
+      expandedInfo.width > compactRect.width + 150,
+      `Expected expanded width > compact width + 150 (compact=${compactRect.width}, expanded=${expandedInfo.width})`
+    );
+    assert.ok(
+      expandedInfo.height > compactRect.height + 50,
+      `Expected expanded height > compact height + 50 (compact=${compactRect.height}, expanded=${expandedInfo.height})`
+    );
+    await clickShadowBtn(xPage, '[data-testid="gemini-selection-expand"]');
+    await xPage.waitForTimeout(220);
+    await clickShadowBtn(xPage, '.gemini-code-copy');
+    await clickShadowBtn(xPage, '[data-testid="gemini-selection-copy"]');
+
+    // Send a follow-up question directly inside the on-page Quick Chat card (real typing, no host hotkey leaks!)
+    await clickShadowBtn(xPage, '[data-testid="gemini-inline-followup-input"]');
+    await xPage.keyboard.type('Give me one key takeaway');
+    const hostKeysAfterFollowup = await xPage.evaluate(() => window.__hostKeyHits);
+    assert.deepEqual(
+      hostKeysAfterFollowup,
+      [],
+      `Expected zero host keydown leaks while typing follow-up, got: ${JSON.stringify(hostKeysAfterFollowup)}`
+    );
+    await clickShadowBtn(xPage, '[data-testid="gemini-inline-followup-send"]');
     await xPage.waitForFunction(
       () => {
         const host = document.getElementById('gemini-chrome-overlay-root');
@@ -898,13 +952,7 @@ async function run() {
 
     // Pop out inline card directly into a Detached Popup window (sidepanel.html?detached=1)
     const popupPromise = context.waitForEvent('page', { timeout: 10000 });
-    const popoutCoords = await xPage.evaluate(() => {
-      const host = document.getElementById('gemini-chrome-overlay-root');
-      const btn = host?.shadowRoot?.querySelector('[data-testid="gemini-selection-popout"]');
-      const r = btn.getBoundingClientRect();
-      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-    });
-    await xPage.mouse.click(popoutCoords.x, popoutCoords.y);
+    await clickShadowBtn(xPage, '[data-testid="gemini-selection-popout"]');
     const detachedPopup = await popupPromise;
     await detachedPopup.waitForLoadState('domcontentloaded');
     await detachedPopup.waitForSelector('[data-testid="attach-panel-btn"]', { timeout: 10000 });
@@ -937,15 +985,80 @@ async function run() {
       { timeout: 10000 }
     );
 
-    // Re-open detached popup via Pop out so LinkedIn streams into it
+    // Close card -> test remaining Quick-Check popover buttons: Explain, Draft reply, Ask..., Popup toggle
+    await clickShadowBtn(xPage, '[data-testid="gemini-selection-close"]');
+    await xPage.click('[data-gemini-qc-btn="x"]');
+    await clickShadowBtn(xPage, '[data-testid="qc-action-explain"]');
+    await xPage.waitForFunction(
+      () => {
+        const host = document.getElementById('gemini-chrome-overlay-root');
+        const body = host?.shadowRoot?.querySelector('[data-testid="gemini-selection-result-body"]');
+        return Boolean(body?.textContent?.includes('Lower battery costs make evening discharge profitable.'));
+      },
+      null,
+      { timeout: 15000 }
+    );
+    await clickShadowBtn(xPage, '[data-testid="gemini-selection-close"]');
+
+    await xPage.click('[data-gemini-qc-btn="x"]');
+    await clickShadowBtn(xPage, '[data-testid="qc-action-reply"]');
+    await xPage.waitForFunction(
+      () => {
+        const host = document.getElementById('gemini-chrome-overlay-root');
+        const body = host?.shadowRoot?.querySelector('[data-testid="gemini-selection-result-body"]');
+        return Boolean(body?.textContent?.includes('Great data point on Q4 grid storage.'));
+      },
+      null,
+      { timeout: 15000 }
+    );
+    await clickShadowBtn(xPage, '[data-testid="gemini-selection-close"]');
+
+    await xPage.click('[data-gemini-qc-btn="x"]');
+    await clickShadowBtn(xPage, '[data-testid="qc-action-ask"]');
+    await xPage.waitForFunction(
+      () => {
+        const host = document.getElementById('gemini-chrome-overlay-root');
+        const box = host?.shadowRoot?.querySelector('[data-testid="gemini-selection-ask-box"]');
+        return Boolean(box && getComputedStyle(box).display === 'flex');
+      },
+      null,
+      { timeout: 5000 }
+    );
+    await clickShadowBtn(xPage, '[data-testid="gemini-selection-ask-input"]');
+    await xPage.keyboard.type('Is this sustainable?');
+    const hostKeysAfterAsk = await xPage.evaluate(() => window.__hostKeyHits);
+    assert.deepEqual(
+      hostKeysAfterAsk,
+      [],
+      `Expected zero host keydown leaks while typing Ask box, got: ${JSON.stringify(hostKeysAfterAsk)}`
+    );
+    await clickShadowBtn(xPage, '[data-testid="gemini-selection-ask-send"]');
+    await xPage.waitForFunction(
+      () => {
+        const host = document.getElementById('gemini-chrome-overlay-root');
+        const body = host?.shadowRoot?.querySelector('[data-testid="gemini-selection-result-body"]');
+        return Boolean(body?.textContent?.includes('manufacturing scale continues to lower costs.'));
+      },
+      null,
+      { timeout: 15000 }
+    );
+    await clickShadowBtn(xPage, '[data-testid="gemini-selection-close"]');
+
+    // Toggle Popup: Off -> Popup: On and click Summarize -> opens Detached Popup directly
     const popupPromise2 = context.waitForEvent('page', { timeout: 10000 });
-    const popoutCoords2 = await xPage.evaluate(() => {
+    await xPage.click('[data-gemini-qc-btn="x"]');
+    const initialToggleText = await xPage.evaluate(() => {
       const host = document.getElementById('gemini-chrome-overlay-root');
-      const btn = host?.shadowRoot?.querySelector('[data-testid="gemini-selection-popout"]');
-      const r = btn.getBoundingClientRect();
-      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      return host?.shadowRoot?.querySelector('[data-testid="qc-popup-toggle"]')?.textContent;
     });
-    await xPage.mouse.click(popoutCoords2.x, popoutCoords2.y);
+    assert.equal(initialToggleText, 'Popup: Off');
+    await clickShadowBtn(xPage, '[data-testid="qc-popup-toggle"]');
+    const activeToggleText = await xPage.evaluate(() => {
+      const host = document.getElementById('gemini-chrome-overlay-root');
+      return host?.shadowRoot?.querySelector('[data-testid="qc-popup-toggle"]')?.textContent;
+    });
+    assert.equal(activeToggleText, 'Popup: On');
+    await clickShadowBtn(xPage, '[data-testid="qc-action-summarize"]');
     const detachedPopup2 = await popupPromise2;
     await detachedPopup2.waitForLoadState('domcontentloaded');
     await detachedPopup2.waitForSelector('[data-testid="attach-panel-btn"]', { timeout: 10000 });
@@ -955,19 +1068,21 @@ async function run() {
     await liPage.goto(`${baseUrl}/fixture-linkedin`, { waitUntil: 'domcontentloaded' });
     await liPage.waitForSelector('[data-gemini-qc-btn="linkedin"]', { timeout: 10000 });
     await liPage.click('[data-gemini-qc-btn="linkedin"]');
-    const liSumCoords = await liPage.evaluate(() => {
-      const host = document.getElementById('gemini-chrome-overlay-root');
-      const btn = host?.shadowRoot?.querySelector('[data-testid="qc-action-summarize"]');
-      const r = btn.getBoundingClientRect();
-      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-    });
-    await liPage.mouse.click(liSumCoords.x, liSumCoords.y);
+    await clickShadowBtn(liPage, '[data-testid="qc-action-summarize"]');
     await detachedPopup2.waitForFunction(
       () => document.body.innerText.includes('LinkedIn takeaways: Key product milestone.'),
       null,
       { timeout: 15000 }
     );
-    await detachedPopup2.close();
+
+    // Click Attach to Side Panel inside Detached Popup -> opens docked Side Panel & closes popup
+    const popupClosePromise = detachedPopup2
+      .waitForEvent('close', { timeout: 6000 })
+      .then(() => true)
+      .catch(() => false);
+    await detachedPopup2.click('[data-testid="attach-panel-btn"]');
+    const popupClosed = await popupClosePromise;
+    assert.ok(popupClosed, 'Expected clicking Attach to Side Panel to close the Detached Popup');
 
     // Universal hover pill on generic /fixture <article>
     await fixturePage.bringToFront();

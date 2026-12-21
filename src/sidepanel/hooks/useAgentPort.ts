@@ -55,6 +55,7 @@ export function useAgentPort() {
   const [scheduleLogs, setScheduleLogs] = useState<ScheduleRunLog[]>([]);
   const [activeTab, setActiveTab] = useState<TabInfo | null>(null);
   const [openTabs, setOpenTabs] = useState<TabInfo[]>([]);
+  const [lastNormalWindowId, setLastNormalWindowId] = useState<number | null>(null);
 
   const [mode, setMode] = useState<AgentMode>('agent');
   const [model, setModel] = useState<string>(DEFAULT_SETTINGS.model);
@@ -181,6 +182,11 @@ export function useAgentPort() {
           setScheduleLogs(s.scheduleLogs);
           setActiveTab(s.activeTab);
           setOpenTabs(s.openTabs);
+          if (typeof s.lastNormalWindowId === 'number') {
+            setLastNormalWindowId(s.lastNormalWindowId);
+          } else if (typeof s.activeTab?.windowId === 'number' && s.activeTab.windowId > 0) {
+            setLastNormalWindowId(s.activeTab.windowId);
+          }
           setActiveRun(s.activeRun);
           setPendingApproval(s.pendingApproval);
           setPendingHandoff(s.pendingHandoff);
@@ -233,6 +239,9 @@ export function useAgentPort() {
         case 'ACTIVE_TAB_CHANGED':
           setActiveTab(event.activeTab);
           setOpenTabs(event.openTabs);
+          if (typeof event.activeTab?.windowId === 'number' && event.activeTab.windowId > 0) {
+            setLastNormalWindowId(event.activeTab.windowId);
+          }
           break;
 
         case 'CONVERSATIONS_UPDATED':
@@ -653,6 +662,7 @@ export function useAgentPort() {
     scheduleLogs,
     activeTab,
     openTabs,
+    lastNormalWindowId,
     availableModels,
     mode,
     setMode,
@@ -684,6 +694,7 @@ export function useAgentPort() {
     connectionState,
     queuedActionSeq,
     actionNotice,
+    showNotice,
     dismissActionNotice,
     post,
     sendMessage,

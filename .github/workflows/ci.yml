@@ -43,7 +43,7 @@ jobs:
           if (manifest.manifest_version !== 3) throw new Error('Expected MV3');
           const contentJs = fs.readFileSync('dist/content.js', 'utf8');
           if (/^\s*(import|export)\s/m.test(contentJs)) throw new Error('content.js must not use ES modules');
-          for (const f of ['background.js', 'content.js', 'gemini-web-bridge.js', 'sidepanel.html', 'options.html', 'icons/icon-128.png']) {
+          for (const f of ['background.js', 'content.js', 'sidepanel.html', 'embedded.html', 'options.html', 'icons/icon-128.png']) {
             if (!fs.existsSync('dist/' + f)) throw new Error('Missing dist/' + f);
           }
           console.log('CI bundle checks passed');

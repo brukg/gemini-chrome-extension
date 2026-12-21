@@ -456,8 +456,8 @@ function createInlineTriggerButton(
   onClick: (btn: HTMLButtonElement) => void
 ): HTMLButtonElement {
   const isCompact = platform === 'hackernews' || platform === 'github';
-  const size = isCompact ? 22 : 30;
-  const iconSize = isCompact ? 13 : 16;
+  const size = isCompact ? 22 : 32;
+  const iconSize = isCompact ? 13 : 18;
 
   const btn = document.createElement('button');
   btn.type = 'button';
@@ -502,28 +502,105 @@ function createInlineTriggerButton(
 
 function extractXTweet(article: Element): QuickCheckTarget | null {
   const userNameEl = article.querySelector('[data-testid="User-Name"]');
-  const userParts = cleanText(userNameEl?.textContent, 160)
-    .split('\n')
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const author = userParts[0] || undefined;
-  const handleMatch = userNameEl?.textContent?.match(/@[A-Za-z0-9_]+/);
-  const handle = handleMatch?.[0] || undefined;
+  let author: string | undefined;
+  let handle: string | undefined;
+
+  if (userNameEl) {
+    const userParts = cleanText(userNameEl.textContent, 160)
+      .split('\n')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    author = userParts[0] || undefined;
+    const handleMatch = userNameEl.textContent?.match(/@[A-Za-z0-9_]+/);
+    handle = handleMatch?.[0] || undefined;
+  }
+
+  if (!handle) {
+    const ltrSpans = Array.from(article.querySelectorAll('a[href^="/"] span[dir="ltr"]'));
+    const handleSpan = ltrSpans.find((s) => /^@[A-Za-z0-9_]+$/.test((s.textContent || '').trim()));
+    if (handleSpan) {
+      handle = (handleSpan.textContent || '').trim();
+    } else {
+      const avatarImg = article.querySelector('img[alt^="@"]');
+      const alt = (avatarImg?.getAttribute('alt') || '').trim();
+      if (/^@[A-Za-z0-9_]+$/.test(alt)) {
+        handle = alt;
+      }
+    }
+  }
+
+  if (!author) {
+    if (handle) {
+      const handleNoAt = handle.slice(1);
+      const authorDiv = article.querySelector(`a[href="/${handleNoAt}"] div[dir="auto"]`);
+      author = cleanText(authorDiv?.textContent, 80) || undefined;
+    }
+    if (!author) {
+      const links = Array.from(article.querySelectorAll('a[href^="/"]'));
+      for (const link of links) {
+        const href = link.getAttribute('href') || '';
+        if (href.includes('/status/') || href.includes('/photo/') || href.includes('/video/')) {
+          continue;
+        }
+        const txt = cleanText(link.textContent, 80);
+        if (txt && !txt.startsWith('@')) {
+          author = txt;
+          break;
+        }
+      }
+    }
+  }
 
   const timeEl = article.querySelector('time');
-  const timestamp = timeEl?.getAttribute('datetime') || cleanText(timeEl?.textContent, 40) || undefined;
+  let timestamp =
+    timeEl?.getAttribute('datetime') || cleanText(timeEl?.textContent, 40) || undefined;
+  if (!timestamp) {
+    const statusLink = article.querySelector('a[href*="/status/"]');
+    const linkText = cleanText(statusLink?.textContent, 40);
+    if (linkText) timestamp = linkText;
+  }
 
-  const tweetTextEls = Array.from(article.querySelectorAll('[data-testid="tweetText"]'));
-  const mainText =
-    cleanText(tweetTextEls[0]?.textContent) ||
-    cleanText(
-      article.querySelector('[data-testid="card.wrapper"], [data-testid="cardPoll"]')?.textContent
+  const tweetTextEls = Array.from(article.querySelectorAll('[data-testid="tweetText"]')).filter(
+    (el) => el.closest('article') === article
+  );
+  let mainText = '';
+  let quotedText: string | undefined;
+
+  if (tweetTextEls.length > 0) {
+    mainText =
+      cleanText(tweetTextEls[0]?.textContent) ||
+      cleanText(
+        article.querySelector('[data-testid="card.wrapper"], [data-testid="cardPoll"]')?.textContent
+      );
+    quotedText = tweetTextEls[1] ? cleanText(tweetTextEls[1].textContent, 1500) : undefined;
+  } else {
+    const modernTextEls = Array.from(article.querySelectorAll('div[dir="auto"][lang]')).filter(
+      (el) =>
+        el.closest('article') === article &&
+        !el.closest('[role="group"]') &&
+        !el.closest('button')
     );
-  const quotedText = tweetTextEls[1] ? cleanText(tweetTextEls[1].textContent, 1500) : undefined;
+    if (modernTextEls.length > 0) {
+      mainText = cleanText(modernTextEls[0]?.textContent);
+      quotedText = modernTextEls[1] ? cleanText(modernTextEls[1].textContent, 1500) : undefined;
+    } else {
+      const clone = article.cloneNode(true) as Element;
+      clone
+        .querySelectorAll('[role="group"], [data-post-avatar], button, svg')
+        .forEach((n) => n.remove());
+      mainText = cleanText(clone.textContent);
+    }
+  }
 
   const altTexts = Array.from(article.querySelectorAll('img[alt]'))
     .map((img) => (img.getAttribute('alt') || '').trim())
-    .filter((alt) => alt.length > 0 && alt.toLowerCase() !== 'image' && !alt.toLowerCase().includes('avatar'));
+    .filter(
+      (alt) =>
+        alt.length > 0 &&
+        !alt.startsWith('@') &&
+        alt.toLowerCase() !== 'image' &&
+        !alt.toLowerCase().includes('avatar')
+    );
 
   const combinedText = [mainText, altTexts.length > 0 ? `Image descriptions: ${altTexts.join(' | ')}` : '']
     .filter(Boolean)
@@ -554,19 +631,21 @@ function extractXTweet(article: Element): QuickCheckTarget | null {
 }
 
 function scanX(): void {
-  const grokSelector = 'button[aria-label*="Grok" i], button[aria-label*="Explain this post" i]';
-  const bookmarkSelector = '[data-testid="bookmark"], [data-testid="removeBookmark"]';
-  const articles = document.querySelectorAll('article[data-testid="tweet"]');
+  const grokSelector =
+    'button[aria-label*="Grok" i], button[aria-label*="Explain this post" i], [data-engagement-action*="grok" i] button, [data-engagement-action*="grok" i]';
+  const bookmarkSelector =
+    '[data-testid="bookmark"], [data-testid="removeBookmark"], [data-engagement-action="bookmark"], button[aria-label*="Bookmark" i], button[aria-label*="Save" i]';
+  const engagementSelector =
+    '[data-testid="reply"], [data-testid="retweet"], [data-testid="unretweet"], [data-testid="like"], [data-testid="unlike"], [data-engagement-action="reply"], [data-engagement-action="retweet"], [data-engagement-action="like"], [data-engagement-action="bookmark"], button[aria-label*="Reply" i], button[aria-label*="Repost" i], button[aria-label*="Like" i], button[aria-label*="Bookmark" i]';
+  const articles = document.querySelectorAll('article');
   for (const article of articles) {
     if (article.querySelector(`[${QC_BTN_ATTR}="x"]`)) continue;
-    const groups = Array.from(article.querySelectorAll('div[role="group"]'));
-    const actionBar =
-      groups.find(
-        (g) =>
-          g.querySelector(
-            `[data-testid="reply"], [data-testid="retweet"], [data-testid="unretweet"], [data-testid="like"], [data-testid="unlike"], ${bookmarkSelector}, ${grokSelector}`
-          ) !== null
-      ) || groups[groups.length - 1];
+    const groups = Array.from(article.querySelectorAll('div[role="group"]')).filter(
+      (g) => g.closest('article') === article
+    );
+    const actionBar = groups.find(
+      (g) => g.querySelector(`${engagementSelector}, ${bookmarkSelector}, ${grokSelector}`) !== null
+    );
 
     const makeBtn = () =>
       createInlineTriggerButton('x', (buttonEl) => {

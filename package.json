@@ -1,6 +1,6 @@
 {
   "name": "gemini-in-chrome",
-  "version": "1.0.9",
+  "version": "1.0.10",
   "description": "Use Google Gemini in any browser tab via a Chrome Side Panel with autonomous page reading, clicking, typing, multi-tab workflows, shortcuts, and safety approvals.",
   "license": "MIT",
   "type": "module",

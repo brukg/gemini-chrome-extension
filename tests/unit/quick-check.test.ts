@@ -391,4 +391,58 @@ describe('quick-check content adapters', () => {
     ) as HTMLElement | null;
     expect(pill === null || pill.style.display === 'none').toBe(true);
   });
+
+  it('detects modern 2026 X plain <article> DOM without data-testid and extracts post cleanly', async () => {
+    document.documentElement.setAttribute('data-gemini-test-platform', 'x');
+    document.body.innerHTML = `
+      <article class="flex flex-col gap-1">
+        <div>
+          <a href="/jack"><img alt="@jack" src="avatar.jpg" /></a>
+          <a href="/jack"><div dir="auto">jack</div></a>
+          <a href="/jack"><span dir="ltr">@jack</span></a>
+        </div>
+        <div dir="auto" lang="en">just setting up my twttr</div>
+        <a href="/jack/status/20">9:50 PM · Mar 21, 2006</a>
+        <div role="group">
+          <div data-engagement-action="reply"><button aria-label="19258 Replies. Reply">19K</button></div>
+          <div data-engagement-action="retweet"><button aria-label="133289 reposts. Repost">133K</button></div>
+          <div data-engagement-action="like"><button aria-label="325042 Likes. Like">325K</button></div>
+          <div class="flex shrink-0 items-center" id="modern-x-right">
+            <div class="bookmark-wrap"><div data-engagement-action="bookmark"><button aria-label="25473 Bookmarks. Bookmark">25K</button></div></div>
+            <div class="share-wrap"><button aria-label="Share">S</button></div>
+          </div>
+        </div>
+      </article>
+    `;
+
+    installQuickCheck();
+    const btn = document.querySelector('[data-gemini-qc-btn="x"]') as HTMLButtonElement;
+    expect(btn).toBeTruthy();
+    expect(btn.querySelector('svg')).toBeTruthy();
+    expect(btn.textContent).toBe('');
+
+    const rightCluster = document.getElementById('modern-x-right')!;
+    expect(btn.parentElement).toBe(rightCluster);
+    expect(rightCluster.children[0]).toBe(btn);
+    expect(rightCluster.children[1].className).toBe('bookmark-wrap');
+
+    btn.click();
+    const shadow = getShadowRoot();
+    (shadow.querySelector('[data-testid="qc-action-fact_check"]') as HTMLButtonElement).click();
+    await Promise.resolve();
+
+    expect(sendMessageMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'QUICK_CHECK_ACTION',
+        action: 'fact_check',
+        target: expect.objectContaining({
+          platform: 'x',
+          author: 'jack',
+          handle: '@jack',
+          text: 'just setting up my twttr',
+          url: expect.stringContaining('/jack/status/20'),
+        }),
+      })
+    );
+  });
 });
